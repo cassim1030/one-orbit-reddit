@@ -7,7 +7,6 @@
 //   GET  /api/leaderboard?date=...   today's top scores
 //   POST /internal/menu/post-daily        moderator menu: post today's game
 //   POST /internal/scheduler/daily-post   midnight UTC: post today's game
-//   POST /internal/triggers/on-app-install  first post on install
 //
 // Local mode (ONE_ORBIT_LOCAL=1): in-memory store instead of Redis, static
 // files served from dist/client, and a dev-only `x-dev-user` header stands
@@ -175,24 +174,6 @@ app.post('/internal/menu/post-daily', (req: Request, res: Response) => {
 
 app.post('/internal/scheduler/daily-post', (req: Request, res: Response) => {
   void handleDailyPost(req, res, false);
-});
-
-app.post('/internal/triggers/on-app-install', async (_req: Request, res: Response) => {
-  // Install trigger: attempt today's post, but NEVER fail the install.
-  // Posting can fail while the app is still being installed (the app
-  // cannot post to a subreddit it is not installed in yet), so any error
-  // is logged and swallowed. The first post then comes from the midnight
-  // scheduler or the moderator menu item ("Post today's ONE ORBIT").
-  try {
-    const store = getStore();
-    const { subredditName } = ctxInfo();
-    if (subredditName) {
-      await createDailyPost(store, subredditName);
-    }
-  } catch (err) {
-    console.error('install post skipped:', err);
-  }
-  res.json({ ok: true });
 });
 
 // ---- boot ----

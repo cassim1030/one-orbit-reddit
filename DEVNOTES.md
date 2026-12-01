@@ -80,13 +80,18 @@ plain-web fallbacks, so the game is fully playable offline.
 
 ## Blockers / known limits
 
-- **onAppInstall must never fail the install (lesson 2026-12-01)**: the
-  first upload's auto-install to the playtest subreddit failed with
-  "Installation failed during OnAppInstall trigger ... fetch failed" —
-  the trigger tried `submitCustomPost` before the app was installed in
-  the subreddit (chicken-and-egg). The trigger handler now swallows all
-  errors and always returns 200; the first post comes from the midnight
-  scheduler or the moderator menu item instead.
+- **onAppInstall trigger REMOVED (lesson 2026-12-01)**: the first two
+  uploads' auto-install to the playtest subreddit both failed with
+  "Installation failed during OnAppInstall trigger ... fetch failed".
+  v0.0.2's never-fail handler did not help — the `submitCustomPost` call
+  most likely hangs in the install context (the app cannot reach Reddit's
+  API before it is installed), past the platform's trigger timeout, so
+  even a handler that never throws cannot save the install. The trigger
+  is removed entirely in v0.0.3 (devvit.json + route); install must not
+  depend on the server at all. The first post comes from the midnight
+  scheduler or the moderator menu item instead. If the menu item's post
+  also hangs after a successful install, the problem is server-to-Reddit
+  API connectivity — check with `devvit logs` on the playtest subreddit.
 - **Not yet verified on Reddit itself**: playtest, real Redis, the scheduler
   and `submitCustomPost` are implemented exactly per the 0.15.6 package
   types and the current Devvit docs, but they have only been exercised
