@@ -59,12 +59,12 @@ plain-web fallbacks, so the game is fully playable offline.
 1. **Create the app** — DONE 2026-12-01 from Hsiao's PC: `devvit login`
    (Cassim1030), developer account registered (free), app created as
    `one-orbit-daily` (the name `one-orbit` was already taken by someone
-   else), v0.0.1 uploaded. The auto-install to the default playtest
-   subreddit failed (see the onAppInstall lesson below); the trigger is
-   fixed in this repo — re-run `npm run deploy` (v0.0.2) and install to the
-   playtest subreddit manually. Do NOT publish yet — the hackathon requires
-   the app to stay private; `devvit publish` is only for after the
-   hackathon if we want it listed.
+   else). v0.0.1 and v0.0.2 uploaded; the auto-install failed both times
+   (onAppInstall trigger — removed in v0.0.3, see the lesson below).
+   **v0.0.3 uploaded and auto-installed OK 2026-12-01 17:23 Taipei**;
+   playtest subreddit: https://www.reddit.com/r/one_orbit_daily_dev2.
+   Do NOT publish yet — the hackathon requires the app to stay private;
+   `devvit publish` is only for after the hackathon if we want it listed.
 2. **Playtest** — `npm run dev` (`devvit playtest`), open the playtest
    subreddit (auto-created, <200 members, Hsiao moderates), create a post
    from the subreddit menu, play on phone + desktop, logged in + logged out.
@@ -92,6 +92,14 @@ plain-web fallbacks, so the game is fully playable offline.
   scheduler or the moderator menu item instead. If the menu item's post
   also hangs after a successful install, the problem is server-to-Reddit
   API connectivity — check with `devvit logs` on the playtest subreddit.
+- **playtest dev script (lesson 2026-12-01)**: `scripts/build-watch.mjs`
+  had two bugs that only showed up in `devvit playtest` (never exercised
+  before): it spawned bare `npx` (ENOENT on Hsiao's PC — Node is not on
+  PATH, so the script died before the first build), and it called
+  `ctx.watch()` on esbuild's `build()` result (no such method — must use
+  `context()` for watch mode). Fixed: run Vite via `process.execPath` +
+  local `node_modules/vite/bin/vite.js`, and use `esbuild.context()`.
+  Verified on this VM: the watcher stays alive and rebuilds both sides.
 - **Not yet verified on Reddit itself**: playtest, real Redis, the scheduler
   and `submitCustomPost` are implemented exactly per the 0.15.6 package
   types and the current Devvit docs, but they have only been exercised
