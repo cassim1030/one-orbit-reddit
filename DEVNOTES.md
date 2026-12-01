@@ -100,6 +100,18 @@ plain-web fallbacks, so the game is fully playable offline.
   `context()` for watch mode). Fixed: run Vite via `process.execPath` +
   local `node_modules/vite/bin/vite.js`, and use `esbuild.context()`.
   Verified on this VM: the watcher stays alive and rebuilds both sides.
+- **server port (lesson 2026-12-01, the real menu-post blocker)**: the
+  platform fetches the server at `http://webbit.local:3000/` (or
+  `$WEBBIT_PORT`; see `getServerPort()` in @devvit/shared-types, whose
+  doc example is `createServer(...).listen(getServerPort())`).
+  `createServer` from @devvit/web/server is a plain node:http server, so
+  a bare `server.listen()` binds a RANDOM port — nothing was on 3000, and
+  every platform call (install trigger, menu item) failed with
+  "fetch failed" without our code ever running. Fixed in index.ts: listen
+  on `$WEBBIT_PORT` or 3000. Verified: type-check + 56 tests pass, build
+  clean, port resolves to 3000. The same bug affected the deployed
+  v0.0.3 — after the playtest verifies the menu post, upload a new
+  version (v0.0.4) so the scheduler post works too.
 - **Not yet verified on Reddit itself**: playtest, real Redis, the scheduler
   and `submitCustomPost` are implemented exactly per the 0.15.6 package
   types and the current Devvit docs, but they have only been exercised

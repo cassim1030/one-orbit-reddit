@@ -195,7 +195,12 @@ if (LOCAL) {
     console.log(`ONE ORBIT local server: http://localhost:${PORT}/ (game.html, splash.html)`);
   });
 } else {
-  // On Reddit the platform owns the socket; listen() with no arguments is
-  // the template pattern (createServer behaves like node:http createServer).
-  server.listen();
+  // On Reddit the platform owns the socket. The platform always fetches
+  // the server at http://webbit.local:<port>/, where <port> is $WEBBIT_PORT
+  // or 3000 (see getServerPort() in @devvit/shared-types) — so the server
+  // MUST listen on that port. A bare listen() binds a random port, which
+  // is why every platform call (install trigger, menu item) failed with
+  // "fetch failed" (2026-12-01): nothing was listening on port 3000.
+  const webbitPort = Number(process.env.WEBBIT_PORT);
+  server.listen(Number.isNaN(webbitPort) ? 3000 : webbitPort);
 }
