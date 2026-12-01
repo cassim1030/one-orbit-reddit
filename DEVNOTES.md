@@ -7,7 +7,7 @@ The Slapjam files under `../slapjam-3-game/` are frozen and were NOT modified.
 
 ## What was built
 
-Devvit Web app `one-orbit` (Devvit 0.15.6, Node 24, Vite 6 client,
+Devvit Web app `one-orbit-daily` (Devvit 0.15.6, Node 24, Vite 6 client,
 esbuild-bundled Express server — the server build mirrors the official
 `@devvit/build-pack` esbuild config: CJS, node platform, es2020).
 
@@ -56,11 +56,15 @@ plain-web fallbacks, so the game is fully playable offline.
 
 ## What remains (needs Hsiao, in order)
 
-1. **Create the app** — `devvit login` (Hsiao's Reddit account), then
-   `npx devvit init` or `npm run deploy` (type-check + tests + build +
-   `devvit upload`). App name: `one-orbit`. Do NOT publish yet — the
-   hackathon requires the app to stay private; `devvit publish` is only for
-   after the hackathon if we want it listed.
+1. **Create the app** — DONE 2026-12-01 from Hsiao's PC: `devvit login`
+   (Cassim1030), developer account registered (free), app created as
+   `one-orbit-daily` (the name `one-orbit` was already taken by someone
+   else), v0.0.1 uploaded. The auto-install to the default playtest
+   subreddit failed (see the onAppInstall lesson below); the trigger is
+   fixed in this repo — re-run `npm run deploy` (v0.0.2) and install to the
+   playtest subreddit manually. Do NOT publish yet — the hackathon requires
+   the app to stay private; `devvit publish` is only for after the
+   hackathon if we want it listed.
 2. **Playtest** — `npm run dev` (`devvit playtest`), open the playtest
    subreddit (auto-created, <200 members, Hsiao moderates), create a post
    from the subreddit menu, play on phone + desktop, logged in + logged out.
@@ -76,6 +80,13 @@ plain-web fallbacks, so the game is fully playable offline.
 
 ## Blockers / known limits
 
+- **onAppInstall must never fail the install (lesson 2026-12-01)**: the
+  first upload's auto-install to the playtest subreddit failed with
+  "Installation failed during OnAppInstall trigger ... fetch failed" —
+  the trigger tried `submitCustomPost` before the app was installed in
+  the subreddit (chicken-and-egg). The trigger handler now swallows all
+  errors and always returns 200; the first post comes from the midnight
+  scheduler or the moderator menu item instead.
 - **Not yet verified on Reddit itself**: playtest, real Redis, the scheduler
   and `submitCustomPost` are implemented exactly per the 0.15.6 package
   types and the current Devvit docs, but they have only been exercised

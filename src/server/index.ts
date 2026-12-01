@@ -177,8 +177,22 @@ app.post('/internal/scheduler/daily-post', (req: Request, res: Response) => {
   void handleDailyPost(req, res, false);
 });
 
-app.post('/internal/triggers/on-app-install', (req: Request, res: Response) => {
-  void handleDailyPost(req, res, false);
+app.post('/internal/triggers/on-app-install', async (_req: Request, res: Response) => {
+  // Install trigger: attempt today's post, but NEVER fail the install.
+  // Posting can fail while the app is still being installed (the app
+  // cannot post to a subreddit it is not installed in yet), so any error
+  // is logged and swallowed. The first post then comes from the midnight
+  // scheduler or the moderator menu item ("Post today's ONE ORBIT").
+  try {
+    const store = getStore();
+    const { subredditName } = ctxInfo();
+    if (subredditName) {
+      await createDailyPost(store, subredditName);
+    }
+  } catch (err) {
+    console.error('install post skipped:', err);
+  }
+  res.json({ ok: true });
 });
 
 // ---- boot ----
