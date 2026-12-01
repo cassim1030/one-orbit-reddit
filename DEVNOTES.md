@@ -1,0 +1,94 @@
+# ONE ORBIT — Reddit Devvit Web port (developer notes)
+
+Port of the Slapjam #3 game ONE ORBIT to Reddit Devvit Web, for the Reddit
+Game of the Day hackathon ("Best Ported Daily Game", $6,000). Original IP is
+owned by the developer (game written by Muse; all art/audio procedural).
+The Slapjam files under `../slapjam-3-game/` are frozen and were NOT modified.
+
+## What was built
+
+Devvit Web app `one-orbit` (Devvit 0.15.6, Node 24, Vite 6 client,
+esbuild-bundled Express server — the server build mirrors the official
+`@devvit/build-pack` esbuild config: CJS, node platform, es2020).
+
+- **Client** (`src/client/`): two entrypoints. `splash.html` (default,
+  inline in the feed: cover, date, streak/best, top 3, PLAY button) and
+  `game.html` (expanded mode: the game canvas + daily chip, mute/pause
+  buttons, result-card overlay with Copy/Share/Fly again).
+  `game-engine.js` is the ported engine (see `scripts/port-engine.py` —
+  verbatim copy of the Slapjam script plus seeded RNG, settable title label
+  and a game-over hook; no inline `<script>` anywhere, no external URLs).
+- **Daily loop** (`src/shared/daily.js`, used by client and server):
+  UTC day (`YYYY-MM-DD`) → FNV-1a seed → mulberry32 PRNG. The engine's
+  spawn randomness runs on the seeded stream, so every player on the same
+  day faces the same spawn sequence; cosmetics (particles, background stars,
+  shake) stay unseeded. Streaks: +1 on consecutive days, reset on a gap.
+  Result card: Wordle-style share text with a star grid. Score validation
+  (score = stars×10 + survival seconds, level = 1 + floor(stars/10)).
+- **Server** (`src/server/`): Express on `createServer` from
+  `@devvit/web/server`. `GET /api/init` (day, seed, streak, best, top 5),
+  `POST /api/result` (logged-in only, validates the run, updates streak /
+  daily best / leaderboard), `GET /api/leaderboard`. Redis (installation
+  scoped) in production; in-memory store in local mode. Daily posts via
+  `submitCustomPost` with `postData: { date }`: scheduler at 00:00 UTC,
+  moderator menu item, and onAppInstall trigger — idempotent (one post/day).
+- **Tests** (`test/`): 12 daily-logic tests, 56 engine checks (the Slapjam
+  suite plus seed determinism / re-seed / hook / title-label tests),
+  36 server end-to-end checks (streaks across days, validation rejections,
+  leaderboard ordering), 11 client smoke checks (the real built bundle
+  executed in a vm: boot → play → game over → result card).
+
+## How to run / test (no Reddit login needed)
+
+```sh
+npm install
+npm run type-check   # tsc --noEmit
+npm test             # daily + engine suites
+npm run test:client  # built-bundle smoke test (needs --experimental-vm-modules)
+npm run test:server  # builds, then spins up the local server and hits it
+npm run dev:local    # build + local server on http://localhost:8080/
+```
+
+Local mode (`ONE_ORBIT_LOCAL=1`) serves `dist/client` and uses the memory
+store; pass `x-dev-user: <name>` to simulate a signed-in player. The Devvit
+client bridge (`@devvit/web/client`) is loaded behind a safe adapter with
+plain-web fallbacks, so the game is fully playable offline.
+
+## What remains (needs Hsiao, in order)
+
+1. **Create the app** — `devvit login` (Hsiao's Reddit account), then
+   `npx devvit init` or `npm run deploy` (type-check + tests + build +
+   `devvit upload`). App name: `one-orbit`. Do NOT publish yet — the
+   hackathon requires the app to stay private; `devvit publish` is only for
+   after the hackathon if we want it listed.
+2. **Playtest** — `npm run dev` (`devvit playtest`), open the playtest
+   subreddit (auto-created, <200 members, Hsiao moderates), create a post
+   from the subreddit menu, play on phone + desktop, logged in + logged out.
+   Verify the real Redis streak/leaderboard and the scheduled daily post.
+3. **Demo post** — create a public test subreddit, install the app, create a
+   public post running the game (menu item or onAppInstall).
+4. **Devpost submission** — by **Taipei 2026-12-09 10:00** (Dec 8, 18:00 PT):
+   register at redditgameofday2026.devpost.com, submit the text description
+   (note it is a port — required for the Best Ported category), the app
+   listing link, the demo post link, and the README. Optional: <1 min demo
+   video, public code repo.
+5. **After the hackathon** (optional): `devvit publish` to list the app.
+
+## Blockers / known limits
+
+- **Not yet verified on Reddit itself**: playtest, real Redis, the scheduler
+  and `submitCustomPost` are implemented exactly per the 0.15.6 package
+  types and the current Devvit docs, but they have only been exercised
+  against the local memory store. The first playtest is the real check.
+- `developers.reddit.com` is not reachable from this VM, so the official
+  docs were verified via the Devvit 0.15.6 npm packages' type definitions,
+  the devvit-expert-skill API reference, and the Kharma/Iron Talon tutorial
+  (checked against Devvit 0.14.8). The `devvit.json` `scripts` field and the
+  `server.listen()`-with-no-args pattern follow that tutorial; confirm them
+  in the first playtest — if the CLI complains, drop `scripts` from
+  `devvit.json` (package.json scripts already cover build/dev).
+- The menu-action response uses only `showToast`; no navigation to the new
+  post is returned (kept minimal — the moderator finds the post in the
+  subreddit).
+- Daily posts are per subreddit installation (Redis is installation-scoped):
+  streaks and leaderboards do not carry across subreddits.

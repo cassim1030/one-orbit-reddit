@@ -1,0 +1,352 @@
+// Node logic test for the ONE ORBIT Reddit port — drives the ported engine
+// (src/client/game-engine.js) with DOM/canvas/audio stubbed, frame by frame.
+// No browser needed. Adapted from the Slapjam #3 test.js, plus daily-seed
+// tests (20-23) for the port.
+// Run: node test/engine.test.mjs
+'use strict';
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+
+const DIR = path.join(__dirname, '..');
+const src = fs.readFileSync(path.join(DIR, 'src', 'client', 'game-engine.js'), 'utf8');
+
+// ---- stubs ----
+function makeCtx() {
+  return {
+    fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1, font: '',
+    textAlign: '', textBaseline: '', shadowBlur: 0, shadowColor: '', lineCap: '',
+    save() {}, restore() {}, beginPath() {}, closePath() {}, arc() {}, fill() {},
+    stroke() {}, fillRect() {}, clearRect() {}, moveTo() {}, lineTo() {},
+    quadraticCurveTo() {}, bezierCurveTo() {}, strokeText() {},
+    setLineDash() {}, translate() {}, rotate() {}, scale() {}, clip() {},
+    ellipse() {}, rect() {}, drawImage() {}, setTransform() {},
+    fillText(text) { ctx.texts.push(String(text)); },
+    createLinearGradient() { return { addColorStop() {} }; },
+    createRadialGradient() { return { addColorStop() {} }; },
+    measureText() { return { width: 10 }; }
+  };
+}
+const ctx = makeCtx();
+ctx.texts = [];
+let rafCallback = null;
+function runFrames(n) {
+  // Drive the engine's own rAF loop manually (16ms frames).
+  for (let i = 0; i < n; i++) {
+    if (!rafCallback) break;
+    const cb = rafCallback; rafCallback = null;
+    cb(16 * (i + 1));
+  }
+}
+const canvasStub = {
+  width: 720, height: 1280, style: {},
+  getContext: () => ctx,
+  addEventListener() {},
+  getBoundingClientRect: () => ({ left: 0, top: 0, width: 720, height: 1280 })
+};
+const store = {};
+const sandbox = {
+  console, Math, JSON, setTimeout, clearTimeout,
+  document: {
+    getElementById: () => canvasStub,
+    addEventListener() {},
+    createElement: () => ({ getContext: () => ctx }),
+    hidden: false
+  },
+  window: {
+    addEventListener() {}, requestAnimationFrame(cb) { rafCallback = cb; },
+    innerWidth: 720, innerHeight: 1280, devicePixelRatio: 1
+  },
+  localStorage: {
+    getItem: k => (k in store ? store[k] : null),
+    setItem: (k, v) => { store[k] = String(v); },
+    removeItem: k => { delete store[k]; }
+  },
+  navigator: {},
+  requestAnimationFrame(cb) { rafCallback = cb; }
+};
+sandbox.window.localStorage = sandbox.localStorage;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(src, sandbox);
+const O = sandbox.__ONE_ORBIT__;
+const G = O.G;
+
+// ---- tiny test runner ----
+let passed = 0, failed = 0;
+function check(name, cond, extra) {
+  if (cond) { passed++; console.log('  ok  ' + name); }
+  else { failed++; console.log('FAIL  ' + name + (extra !== undefined ? '  [' + extra + ']' : '')); }
+}
+function stepN(seconds, dt) {
+  dt = dt || 0.05;
+  const n = Math.round(seconds / dt);
+  for (let i = 0; i < n; i++) O.step(dt);
+}
+function freshStart() { O.startGame(); }
+
+console.log('ONE ORBIT logic tests — ' + new Date().toISOString());
+
+// 1. boots on the title screen
+check('boots in title mode', G.mode === 'title', G.mode);
+check('starts with 3 shields after start', (freshStart(), G.shields === 3), G.shields);
+check('score 0 at start', G.score === 0);
+check('level 1 at start', G.level === 1);
+check('one star seeded on the ring', G.starsOnRing.length === 1);
+
+// 2. movement: angle advances with direction and speed (dt is clamped to
+// 0.05s per step, like a real frame, so advance in 0.05s increments)
+{
+  const a0 = G.angle;
+  stepN(0.5);
+  check('angle advances clockwise while playing', Math.abs((G.angle - a0) - 2.0 * 0.5) < 1e-9, G.angle - a0);
+}
+
+// 3. the one button reverses direction
+{
+  const d0 = G.dir, a0 = G.angle;
+  O.onTap();
+  check('tap reverses direction', G.dir === -d0);
+  O.step(0.5);
+  check('angle now moves the other way', G.angle < a0, G.angle - a0);
+  O.onTap(); // back to clockwise
+  check('tap again restores direction', G.dir === d0);
+}
+
+// 4. star collection
+{
+  freshStart();
+  G.starsOnRing = [{ angle: G.angle }];
+  const before = G.stars;
+  O.step(0.05);
+  check('star on player position is collected', G.stars === before + 1 && G.starsOnRing.length === 0, G.stars);
+  check('score is stars*10 + survival', G.score === G.stars * 10 + Math.floor(G.time), G.score);
+}
+
+// 5. level up every 10 stars
+{
+  freshStart();
+  G.stars = 9; G.starsOnRing = [{ angle: G.angle }];
+  const speed0 = G.angSpeed;
+  O.step(0.05);
+  check('10th star levels up', G.level === 2 && G.stars === 10, 'lv=' + G.level);
+  check('speed increases on level up', G.angSpeed > speed0, G.angSpeed);
+  check('banner announces the level', G.banner.indexOf('LEVEL 2') === 0, G.banner);
+}
+
+// 6. asteroid collision costs a shield + invincibility
+{
+  freshStart();
+  G.asteroids = [{ angle: G.angle, r: 24, drift: 0 }];
+  O.step(0.05);
+  check('asteroid hit costs one shield', G.shields === 2, G.shields);
+  check('invincibility granted after hit', G.inv > 1.0, G.inv);
+  O.step(0.05);
+  check('no double-hit while invincible', G.shields === 2, G.shields);
+  stepN(1.7);
+  check('invincibility expires', G.inv <= 0, G.inv);
+  G.asteroids = [{ angle: G.angle, r: 24, drift: 0 }]; // player moved on; put a rock back on it
+  O.step(0.05);
+  check('hit registers again after invincibility', G.shields === 1, G.shields);
+}
+
+// 7. game over at 0 shields, best score saved
+{
+  freshStart();
+  G.stars = 5; G.time = 12; G.score = 62;
+  G.shields = 1; G.inv = 0;
+  G.asteroids = [{ angle: G.angle, r: 24, drift: 0 }];
+  O.step(0.05);
+  check('0 shields = game over', G.mode === 'over', G.mode);
+  check('best score saved to storage', store.oneorbit_best === String(G.score), store.oneorbit_best);
+}
+
+// 8. restart guard + restart
+{
+  O.onTap(); // too soon after game over
+  check('tap within 700ms of game over is ignored', G.mode === 'over', G.mode);
+  G.overAt = Date.now() - 1000;
+  O.onTap();
+  check('tap after guard restarts', G.mode === 'playing' && G.shields === 3 && G.score === 0, G.mode);
+}
+
+// 9. pause / resume
+{
+  freshStart();
+  O.handleKey('KeyP');
+  check('P pauses', G.mode === 'paused', G.mode);
+  const a0 = G.angle;
+  O.step(1);
+  check('angle frozen while paused', G.angle === a0);
+  O.onTap();
+  check('tap resumes from pause', G.mode === 'playing', G.mode);
+  O.togglePause();
+  check('togglePause pauses again', G.mode === 'paused');
+  O.togglePause();
+  check('togglePause resumes', G.mode === 'playing');
+}
+
+// 10. mute toggle
+{
+  const m0 = O.isMuted();
+  O.handleKey('KeyM');
+  check('M toggles mute', O.isMuted() === !m0);
+  O.handleKey('KeyM');
+  check('M toggles mute back', O.isMuted() === m0);
+}
+
+// 11. gentle first 6 seconds: no asteroids
+{
+  freshStart();
+  stepN(5);
+  check('no asteroids in the first 5s', G.asteroids.length === 0, G.asteroids.length);
+  stepN(4);
+  check('asteroids spawn after the grace period', G.asteroids.length >= 1, G.asteroids.length);
+}
+
+// 12. stars keep spawning during play
+{
+  freshStart();
+  G.starsOnRing = [];
+  const starsBefore = G.stars;
+  stepN(2);
+  check('stars spawn during play', G.starsOnRing.length + (G.stars - starsBefore) >= 1,
+    'onRing=' + G.starsOnRing.length + ' collected=' + (G.stars - starsBefore));
+}
+
+// 13. comets at level 3+
+{
+  freshStart();
+  G.level = 3;
+  O.spawnComet();
+  check('comet spawns at level 3', G.comets.length === 1);
+  G.comets[0].angle = G.angle;
+  G.comets[0].r = O.constants.ORBIT_R + 20;
+  G.inv = 0;
+  O.step(0.05);
+  check('comet crossing the ring hits the player', G.shields === 2, G.shields);
+}
+
+// 14. drifting asteroids at level 4+
+{
+  freshStart();
+  G.level = 4;
+  let drifted = 0;
+  for (let i = 0; i < 12; i++) O.spawnAsteroid();
+  for (const a of G.asteroids) if (a.drift) drifted++;
+  check('some asteroids drift at level 4+', drifted >= 1, drifted + '/' + G.asteroids.length);
+  const a0 = G.asteroids.find(a => a.drift).angle;
+  O.step(1);
+  check('drifting asteroid actually moves', G.asteroids.find(a => a.drift).angle !== a0);
+}
+
+// 15. score includes survival seconds (stars collected on the way count too)
+{
+  freshStart();
+  stepN(3.2);
+  check('score counts survival time', G.score === G.stars * 10 + Math.floor(G.time), G.score + ' vs ' + G.time + ' stars=' + G.stars);
+}
+
+// 16. title tap starts the game (the one button does everything)
+{
+  G.mode = 'title';
+  O.onTap();
+  check('tap on title starts the game', G.mode === 'playing', G.mode);
+}
+
+// 17. zero external dependencies; no inline scripts in the entry HTMLs
+// (Devvit forbids inline <script> and external resources).
+{
+  check('no external URLs anywhere in engine', !/https?:\/\//.test(src));
+  for (const page of ['game.html', 'splash.html']) {
+    const html = fs.readFileSync(path.join(DIR, 'src', 'client', page), 'utf8');
+    check(page + ' has no inline <script>', !/<script(?![^>]*\bsrc=)[^>]*>/i.test(html));
+    check(page + ' has no external URLs', !/https?:\/\//.test(html));
+  }
+}
+
+// 18. R restarts from game over
+{
+  freshStart();
+  G.shields = 1; G.inv = 0;
+  G.asteroids = [{ angle: G.angle, r: 24, drift: 0 }];
+  O.step(0.05);
+  check('game over again for R test', G.mode === 'over');
+  O.handleKey('KeyR');
+  check('R restarts from game over', G.mode === 'playing' && G.score === 0, G.mode);
+}
+
+// 19. Space key reverses (keyboard = the same one button)
+{
+  freshStart();
+  const d0 = G.dir;
+  O.handleKey('Space');
+  check('Space reverses direction', G.dir === -d0);
+}
+
+// 20. daily seed: same seed -> identical spawn streams
+{
+  function runSeeded(seed, seconds) {
+    O.setSeed(seed);
+    freshStart();
+    stepN(seconds);
+    return {
+      asteroids: G.asteroids.map(a => [a.angle.toFixed(6), a.r.toFixed(2)]),
+      stars: G.starsOnRing.map(s => s.angle.toFixed(6)),
+      comets: G.comets.map(c => c.angle.toFixed(6)),
+    };
+  }
+  const runA = runSeeded(123456, 10);
+  const runB = runSeeded(123456, 10);
+  check('same seed produces identical spawns', JSON.stringify(runA) === JSON.stringify(runB));
+  const runC = runSeeded(654321, 10);
+  check('different seed produces different spawns', JSON.stringify(runA) !== JSON.stringify(runC));
+  check('seeded run actually spawns asteroids', runA.asteroids.length >= 1, runA.asteroids.length);
+}
+
+// 21. reset() re-seeds: a second attempt on the same day replays the stream
+{
+  O.setSeed(777);
+  freshStart();
+  stepN(10); // first asteroid spawns ~8.5s in (6s grace + 2.5s timer)
+  const first = G.asteroids.map(a => a.angle.toFixed(6)).join(',');
+  freshStart(); // reset() re-seeds from the same daily seed
+  stepN(10);
+  const second = G.asteroids.map(a => a.angle.toFixed(6)).join(',');
+  check('restart on same seed replays the spawn stream', first === second && first.length > 0, first);
+}
+
+// 22. game-over hook fires with run stats
+{
+  freshStart();
+  let got = null;
+  O.setOnGameOver((stats) => { got = stats; });
+  G.stars = 4; G.time = 9; G.score = 49;
+  G.shields = 1; G.inv = 0;
+  G.asteroids = [{ angle: G.angle, r: 24, drift: 0 }];
+  O.step(0.05);
+  check('game-over hook fires', got !== null);
+  check('hook receives run stats', got && got.score === 49 && got.stars === 4 && got.level === 1, JSON.stringify(got));
+  O.setOnGameOver(null);
+}
+
+// 23. title label is settable and drawn (drives the engine's own rAF loop)
+{
+  O.setTitleLabel('DAILY · DEC 1, 2026');
+  G.mode = 'title';
+  ctx.texts = [];
+  runFrames(3);
+  check('daily title label is drawn', ctx.texts.includes('DAILY · DEC 1, 2026'), ctx.texts.join('|'));
+  O.setTitleLabel('SLAPJAM #3 · THEME: ONE BUTTON');
+}
+
+// 24. clearSeed restores unseeded randomness
+{
+  O.setSeed(99);
+  check('seed is set', O.getDailySeed() === 99);
+  O.clearSeed();
+  check('seed clears', O.getDailySeed() === null);
+}
+
+console.log('\n' + passed + ' passed, ' + failed + ' failed');
+process.exit(failed ? 1 : 0);

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>ONE ORBIT — Daily</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<div id="stage">
+  <canvas id="game" width="720" height="1280"></canvas>
+  <div id="daily-chip" class="hidden"></div>
+  <div id="corner-buttons">
+    <button id="btn-mute" type="button" aria-label="Mute">🔊</button>
+    <button id="btn-pause" type="button" aria-label="Pause">⏸</button>
+  </div>
+  <div id="result-overlay" class="hidden">
+    <div id="result-card">
+      <pre id="result-text"></pre>
+      <div id="result-board"></div>
+      <div class="row">
+        <button id="btn-copy" type="button">Copy result</button>
+        <button id="btn-share" type="button">Share</button>
+        <button id="btn-again" type="button">Fly again</button>
+      </div>
+      <div id="result-note"></div>
+    </div>
+  </div>
+</div>
+<script type="module" src="./game-engine.js"></script>
+<script type="module" src="./game.js"></script>
+</body>
+</html>

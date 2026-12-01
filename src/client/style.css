@@ -1,0 +1,71 @@
+/* ONE ORBIT — Reddit port styles (splash + game overlays).
+   Dark space theme matching the game's own palette (#05060f). */
+html, body {
+  margin: 0; padding: 0; background: #05060f; height: 100%; overflow: hidden;
+  -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
+}
+body { display: flex; align-items: center; justify-content: center; font-family: system-ui, sans-serif; }
+.hidden { display: none !important; }
+
+/* ---- game stage ---- */
+#stage { position: relative; display: flex; align-items: center; justify-content: center; height: 100dvh; }
+canvas { display: block; height: 100dvh; width: auto; max-width: 100vw; touch-action: none; }
+
+#daily-chip {
+  position: absolute; top: max(8px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+  z-index: 5; pointer-events: none; white-space: nowrap;
+  color: rgba(255,255,255,.9); font-size: 15px; font-weight: 600;
+  background: rgba(5,6,15,.55); border: 1px solid rgba(255,255,255,.18);
+  padding: 6px 12px; border-radius: 999px;
+}
+#corner-buttons { position: absolute; top: max(8px, env(safe-area-inset-top)); right: 10px; z-index: 6; display: flex; gap: 8px; }
+#corner-buttons button {
+  width: 40px; height: 40px; border-radius: 50%; font-size: 18px; line-height: 1;
+  background: rgba(5,6,15,.55); color: #fff; border: 1px solid rgba(255,255,255,.25); cursor: pointer;
+}
+
+/* ---- result card overlay (pointer-events pass through except the card) ---- */
+#result-overlay {
+  position: absolute; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center;
+  background: rgba(3,4,10,.45); pointer-events: none; padding: 16px;
+}
+#result-card {
+  pointer-events: auto; width: min(92vw, 420px);
+  background: #0b0e1d; border: 1px solid #2c3f6e; border-radius: 16px;
+  padding: 20px; color: #fff; box-shadow: 0 12px 40px rgba(0,0,0,.6);
+}
+#result-text { margin: 0 0 12px; white-space: pre-wrap; font: 16px/1.55 system-ui, sans-serif; }
+#result-board { font-size: 14px; line-height: 1.6; color: rgba(255,255,255,.85); margin-bottom: 14px; }
+#result-board:empty { display: none; }
+.board-title { font-weight: 700; color: #7df9ff; margin-bottom: 2px; }
+#result-card .row { display: flex; gap: 8px; flex-wrap: wrap; }
+#result-card .row button {
+  flex: 1 1 auto; padding: 11px 10px; border-radius: 999px; font-size: 15px; font-weight: 700; cursor: pointer;
+  background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.4);
+}
+#result-card .row button#btn-again { background: #fff; color: #05060f; border-color: #fff; }
+#result-note { margin-top: 12px; font-size: 12px; color: rgba(255,255,255,.55); }
+
+.oo-toast {
+  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 50;
+  background: rgba(255,255,255,.95); color: #05060f; font-size: 14px; font-weight: 600;
+  padding: 10px 16px; border-radius: 999px; box-shadow: 0 4px 20px rgba(0,0,0,.5); pointer-events: none;
+}
+
+/* ---- splash (default entrypoint, inline in the feed) ---- */
+#splash {
+  width: 100%; max-width: 720px; height: 100dvh; max-height: 512px; overflow: hidden;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: #05060f; color: #fff; text-align: center; padding: 12px 16px; box-sizing: border-box;
+}
+#splash-cover { width: 100%; max-width: 460px; height: 150px; object-fit: cover; border-radius: 12px; border: 1px solid #2c3f6e; }
+#splash h1 { margin: 10px 0 2px; font-size: 40px; letter-spacing: 2px; }
+#splash h1 span { color: #7df9ff; }
+#splash-date { margin: 0 0 4px; color: #7df9ff; font-weight: 700; font-size: 15px; }
+#splash-stats { margin: 0 0 6px; color: rgba(255,255,255,.75); font-size: 14px; min-height: 18px; }
+#splash-board { margin: 0 0 10px; padding: 0; list-style: none; font-size: 14px; color: rgba(255,255,255,.85); line-height: 1.5; }
+#btn-play {
+  padding: 13px 44px; border-radius: 999px; border: none; cursor: pointer;
+  background: #fff; color: #05060f; font-size: 20px; font-weight: 800; letter-spacing: 1px;
+}
+#splash-hint { margin: 10px 0 0; color: rgba(255,255,255,.55); font-size: 13px; line-height: 1.5; }
