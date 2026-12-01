@@ -2,6 +2,16 @@
 // Wires the ported engine (game-engine.js, classic script) to the daily
 // loop: seeded day, streak + best from the server (localStorage fallback),
 // score submission, and the shareable result card.
+//
+// Playtest fixes (2026-12-01):
+// - A stale game-over handler (previous run) can no longer pop its result
+//   card over a newer run: every run has an engine runId, and the async
+//   submit path only touches the card while its run is still current. The
+//   card also shows immediately from local state instead of waiting for
+//   the server round-trip (up to 5s).
+// - A run interrupted by a tab switch / webview remount is saved to
+//   sessionStorage and restored as paused on the next boot.
+// - The pause button shows ▶ while paused (what a tap will do next).
 import {
   todayString,
   isValidDateString,
@@ -42,6 +52,94 @@ const localStore = {
   },
 };
 
+// ---- run snapshot (survive a tab switch / webview remount) ----
+// An in-progress run is saved to sessionStorage whenever the game pauses
+// or the page hides; the next boot restores it as paused. Finished runs
+// and new runs clear it, so a stale snapshot can never resurrect a dead run.
+const SNAP_KEY = 'oneorbit_run_snapshot';
+function snapshotRun() {
+  if (O.G.mode !== 'playing' && O.G.mode !== 'paused') return null;
+  const g = O.G;
+  return {
+    v: 1,
+    date,
+    mode: g.mode,
+    angle: g.angle,
+    dir: g.dir,
+    angSpeed: g.angSpeed,
+    time: g.time,
+    stars: g.stars,
+    score: g.score,
+    level: g.level,
+    shields: g.shields,
+    inv: g.inv,
+    asteroids: g.asteroids,
+    starsOnRing: g.starsOnRing,
+    comets: g.comets,
+    asteroidTimer: g.asteroidTimer,
+    starTimer: g.starTimer,
+    cometTimer: g.cometTimer,
+    banner: g.banner,
+    bannerT: g.bannerT,
+  };
+}
+function saveRunSnapshot() {
+  const snap = snapshotRun();
+  try {
+    if (snap) sessionStorage.setItem(SNAP_KEY, JSON.stringify(snap));
+    else sessionStorage.removeItem(SNAP_KEY);
+  } catch (e) {
+    /* storage unavailable — the run just won't survive a remount */
+  }
+}
+function readRunSnapshot() {
+  try {
+    const raw = sessionStorage.getItem(SNAP_KEY);
+    if (!raw) return null;
+    const snap = JSON.parse(raw);
+    if (!snap || snap.v !== 1 || snap.date !== date) return null;
+    return snap;
+  } catch (e) {
+    return null;
+  }
+}
+function clearRunSnapshot() {
+  try {
+    sessionStorage.removeItem(SNAP_KEY);
+  } catch (e) {
+    /* ignore */
+  }
+}
+function restoreRunSnapshot(snap) {
+  const g = O.G;
+  g.angle = snap.angle;
+  g.dir = snap.dir;
+  g.angSpeed = snap.angSpeed;
+  g.time = snap.time;
+  g.stars = snap.stars;
+  g.score = snap.score;
+  g.level = snap.level;
+  g.shields = snap.shields;
+  g.inv = snap.inv;
+  g.asteroids = snap.asteroids || [];
+  g.starsOnRing = snap.starsOnRing || [];
+  g.comets = snap.comets || [];
+  g.asteroidTimer = snap.asteroidTimer;
+  g.starTimer = snap.starTimer;
+  g.cometTimer = snap.cometTimer;
+  g.banner = snap.banner || '';
+  g.bannerT = snap.bannerT || 0;
+  g.particles = [];
+  g.trail = [];
+  g.shake = 0;
+  g.flash = 0;
+  // The spawn stream restarts from the day seed (the PRNG closure state
+  // cannot be serialized); spawns stay fair because they always spawn
+  // away from the player.
+  O.setSeed(seedFromDate(date));
+  g.mode = 'paused'; // restored runs always resume paused
+}
+
 let date = todayString();
 let streak = 0;
 let best = 0;
@@ -76,38 +174,19 @@ function hideOverlay() {
 }
 
 async function handleGameOver(stats) {
+  // This run's id: the async submit below may resolve after a newer run
+  // has started (canvas-tap restart), and that stale handler must not
+  // touch the new run's screen.
+  const runId = O.G.runId;
   const timeMs = Math.round(stats.time * 1000);
   const payload = { date, score: stats.score, stars: stats.stars, level: stats.level, timeMs };
   const prevBest = best;
-  let isNewBest = false;
-  let note = '';
+  let isNewBest = stats.score > prevBest;
 
-  if (serverOnline && loggedIn && validateScore(payload).ok) {
-    const res = await api.submitResult(payload);
-    if (res) {
-      streak = res.streak;
-      best = res.best;
-      isNewBest = res.isNewBest;
-      board = res.leaderboard || [];
-      note = 'Saved to today’s leaderboard.';
-    } else {
-      note = 'Couldn’t reach the server — result kept on this device only.';
-      best = Math.max(best, stats.score);
-      isNewBest = stats.score > prevBest;
-    }
-  } else if (!loggedIn) {
-    note = 'Sign in to Reddit to save your streak and leaderboard score.';
-    best = Math.max(best, stats.score);
-    isNewBest = stats.score > prevBest;
-  } else {
-    note = 'Played offline — streak saved on this device only.';
-    const rec = localStore.get('oneorbit_streak') || { count: 0, lastDate: null };
-    streak = streakAfter(rec.lastDate, rec.count, date);
-    localStore.set('oneorbit_streak', { count: streak, lastDate: date });
-    best = Math.max(best, stats.score);
-    isNewBest = stats.score > prevBest;
-  }
-
+  // Show the card immediately from local state. The old code awaited the
+  // server round-trip (up to 5s) before showing anything.
+  clearRunSnapshot(); // this run is finished; nothing to resume
+  best = Math.max(best, stats.score);
   O.G.best = best;
   renderChip();
   resultText.textContent = buildResultCard({
@@ -120,8 +199,49 @@ async function handleGameOver(stats) {
     isNewBest,
   });
   renderBoard(resultBoard, board);
-  resultNote.textContent = note;
+  resultNote.textContent = 'Saving…';
   overlay.classList.remove('hidden');
+
+  // Reconcile with the server. State (streak / best / board) is global
+  // and always applies; the card itself only updates while this run is
+  // still the current one.
+  let note = '';
+  if (serverOnline && loggedIn && validateScore(payload).ok) {
+    const res = await api.submitResult(payload);
+    if (res) {
+      streak = res.streak;
+      best = res.best;
+      isNewBest = res.isNewBest;
+      board = res.leaderboard || [];
+      note = 'Saved to today’s leaderboard.';
+    } else {
+      note = 'Couldn’t reach the server — result kept on this device only.';
+      best = Math.max(best, stats.score);
+    }
+  } else if (!loggedIn) {
+    note = 'Sign in to Reddit to save your streak and leaderboard score.';
+    best = Math.max(best, stats.score);
+  } else {
+    note = 'Played offline — streak saved on this device only.';
+    const rec = localStore.get('oneorbit_streak') || { count: 0, lastDate: null };
+    streak = streakAfter(rec.lastDate, rec.count, date);
+    localStore.set('oneorbit_streak', { count: streak, lastDate: date });
+    best = Math.max(best, stats.score);
+  }
+  O.G.best = best;
+  if (O.G.runId !== runId || O.G.mode !== 'over') return;
+  renderChip();
+  resultText.textContent = buildResultCard({
+    date,
+    score: stats.score,
+    stars: stats.stars,
+    level: stats.level,
+    streak,
+    best,
+    isNewBest,
+  });
+  renderBoard(resultBoard, board);
+  resultNote.textContent = note;
 }
 
 async function boot() {
@@ -152,6 +272,14 @@ async function boot() {
   O.setOnGameOver(handleGameOver);
   renderChip();
 
+  // 3b. A run interrupted by a tab switch / webview remount resumes paused.
+  const snap = readRunSnapshot();
+  if (snap) {
+    restoreRunSnapshot(snap);
+    hideOverlay();
+    renderChip();
+  }
+
   // 4. Buttons.
   $('btn-mute').addEventListener('click', () => {
     O.toggleMute();
@@ -165,21 +293,48 @@ async function boot() {
   });
   $('btn-share').addEventListener('click', async () => {
     const r = await devvit.shareResult(resultText.textContent);
-    if (r === 'copied') devvit.toast('Result copied — paste it in a comment.');
+    if (r === 'shared') devvit.toast('Shared.');
+    else if (r === 'copied') devvit.toast('Copied — paste it in a comment');
     else if (r === 'failed') devvit.toast('Sharing isn’t available here.');
+    // 'cancelled' (user dismissed the share sheet): stay silent.
   });
   $('btn-again').addEventListener('click', () => {
     hideOverlay();
     O.startGame();
   });
-  overlay.addEventListener('pointerdown', (e) => {
-    if (e.target === overlay) hideOverlay();
+  // The overlay background lets taps through to the canvas (pointer-events:
+  // none in CSS), so tapping anywhere restarts — there is no separate
+  // tap-to-dismiss handler to keep in sync.
+
+  // 5. Lifecycle: save the run when the page hides (rAF stops while hidden,
+  // so the tick loop below cannot be relied on for this), and re-sync the
+  // card when the page comes back from the back-forward cache.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) saveRunSnapshot();
   });
-  // Keep the chip visible only on the title / game-over screens.
+  window.addEventListener('pagehide', () => saveRunSnapshot());
+  document.addEventListener('pageshow', (e) => {
+    if (e.persisted && O.G.mode !== 'over') hideOverlay();
+  });
+
+  // 6. Per-frame shell sync. Keep the chip visible only on the title /
+  // game-over screens; while playing the result card must stay hidden (a
+  // canvas-tap restart must not leave the previous run's card on screen);
+  // a new run clears the superseded snapshot; pausing freezes the run for
+  // a remount; the pause button shows what a tap will do next.
+  let prevMode = O.G.mode;
+  const pauseBtn = $('btn-pause');
   const tick = () => {
     const mode = O.G.mode;
+    if (mode === 'playing') {
+      hideOverlay();
+      if (prevMode !== 'playing') clearRunSnapshot();
+    }
+    if (mode === 'paused' && prevMode !== 'paused') saveRunSnapshot();
+    pauseBtn.textContent = mode === 'paused' ? '▶' : '⏸';
     chip.classList.toggle('hidden', mode !== 'title' && mode !== 'over');
     if (mode === 'title' || mode === 'over') renderChip();
+    prevMode = mode;
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);

@@ -1,8 +1,10 @@
 /* ONE ORBIT — game engine (Reddit Devvit Web port).
  *
  * Ported verbatim from the Slapjam #3 entry (../../slapjam-3-game/index.html),
- * which stays frozen. The only changes are the daily-seed RNG plumbing, a
- * settable title label, and a game-over hook — see scripts/port-engine.py.
+ * which stays frozen. The changes are the daily-seed RNG plumbing, a
+ * settable title label, a game-over hook, and the 2026-12-01 playtest fixes
+ * (runId, resume input grace, banner/HUD brightness) — see
+ * scripts/port-engine.py.
  * Single file, zero external dependencies. All art + audio procedural.
  * Loaded as a classic script from game.html; exposes window.__ONE_ORBIT__.
  */
@@ -33,6 +35,8 @@ var titleLabel = 'SLAPJAM #3 · THEME: ONE BUTTON';
 var gameOverHook = null;
 function setTitleLabel(s) { titleLabel = String(s); }
 function setOnGameOver(fn) { gameOverHook = (typeof fn === 'function') ? fn : null; }
+var RESUME_GRACE_MS = 300;  // taps in this window after a resume are ignored
+var resumedAt = 0;          // Date.now() of the last resume (paused -> playing)
 
 var canvas = document.getElementById('game');
 var ctx = canvas.getContext('2d');
@@ -110,7 +114,8 @@ var G = {
   banner: '', bannerT: 0,
   shake: 0, flash: 0,
   overAt: 0,
-  blink: 0
+  blink: 0,
+  runId: 0         // increments every reset(); lets the shell tell runs apart
 };
 try { G.best = parseInt(localStorage.getItem('oneorbit_best') || '0', 10) || 0; } catch (e) { G.best = 0; }
 
@@ -173,6 +178,8 @@ function levelUp() {
 function reset() {
   G.mode = 'playing';
   if (dailySeed !== null) RNG = mulberry32(dailySeed);
+  G.runId++;
+  resumedAt = 0; // a new run has no resume to be graceful about
   G.angle = -Math.PI / 2;
   G.dir = 1;
   G.angSpeed = 2.0;
@@ -214,14 +221,16 @@ function onTap() {
     if (Date.now() - G.overAt < 700) return; // avoid accidental instant restart
     startGame(); return;
   }
-  if (G.mode === 'paused') { G.mode = 'playing'; return; }
-  // playing: reverse direction — the whole game
+  if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); return; }
+  // playing: reverse direction — the whole game (but not within the grace
+  // window after a resume: the resume tap itself must not reverse)
+  if (Date.now() - resumedAt < RESUME_GRACE_MS) return;
   G.dir *= -1;
   sfx('reverse');
 }
 function togglePause() {
   if (G.mode === 'playing') G.mode = 'paused';
-  else if (G.mode === 'paused') G.mode = 'playing';
+  else if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); }
 }
 function toggleMute() {
   muted = !muted;
@@ -446,11 +455,12 @@ function draw() {
     ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = '#ffffff'; ctx.font = 'bold 64px system-ui, sans-serif';
     ctx.fillText(String(G.score), CX, 108);
-    ctx.fillStyle = 'rgba(255,255,255,0.65)'; ctx.font = 'bold 26px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.font = 'bold 26px system-ui, sans-serif';
     ctx.fillText('★ ' + G.stars + '    LV ' + G.level + ' · ' + levelName(), CX, 148);
     for (var hi = 0; hi < 3; hi++) drawHeart(300 + hi * 60, 186, 26, hi < G.shields);
     if (G.bannerT > 0) {
-      ctx.globalAlpha = Math.min(1, G.bannerT);
+      // Full brightness until the last 0.5s: a fading cyan reads as dark blue on black.
+      ctx.globalAlpha = Math.min(1, G.bannerT * 2);
       ctx.fillStyle = P.accent; ctx.font = 'bold 40px system-ui, sans-serif';
       ctx.fillText(G.banner, CX, 300);
       ctx.globalAlpha = 1;
@@ -551,6 +561,7 @@ if (typeof globalThis !== 'undefined') {
     setSeed: setSeed, clearSeed: clearSeed,
     setTitleLabel: setTitleLabel, setOnGameOver: setOnGameOver,
     getDailySeed: function () { return dailySeed; },
+    RESUME_GRACE_MS: RESUME_GRACE_MS,
     constants: { W: W, H: H, ORBIT_R: ORBIT_R, ORB_R: ORB_R }
   };
 }

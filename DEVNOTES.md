@@ -32,11 +32,14 @@ esbuild-bundled Express server — the server build mirrors the official
   scoped) in production; in-memory store in local mode. Daily posts via
   `submitCustomPost` with `postData: { date }`: scheduler at 00:00 UTC,
   moderator menu item, and onAppInstall trigger — idempotent (one post/day).
-- **Tests** (`test/`): 12 daily-logic tests, 56 engine checks (the Slapjam
-  suite plus seed determinism / re-seed / hook / title-label tests),
-  36 server end-to-end checks (streaks across days, validation rejections,
-  leaderboard ordering), 11 client smoke checks (the real built bundle
-  executed in a vm: boot → play → game over → result card).
+- **Tests** (`test/`): 12 daily-logic tests, 65 engine checks (the Slapjam
+  suite plus seed determinism / re-seed / hook / title-label / runId /
+  resume-grace tests), 36 server end-to-end checks (streaks across days,
+  validation rejections, leaderboard ordering), 26 client smoke checks
+  (the real built bundle executed in a vm: boot → play → game over →
+  result card, plus the optimistic card, the stale-handler race, the
+  pause icon, tab-hide snapshot save, a full remount, the share clipboard
+  fallback, and the splash placeholder).
 
 ## How to run / test (no Reddit login needed)
 
@@ -63,12 +66,21 @@ plain-web fallbacks, so the game is fully playable offline.
    (onAppInstall trigger — removed in v0.0.3, see the lesson below).
    **v0.0.3 uploaded and auto-installed OK 2026-12-01 17:23 Taipei**;
    playtest subreddit: https://www.reddit.com/r/one_orbit_daily_dev2.
+   The moderator menu post works (first daily post created 2026-12-01
+   22:03 Taipei, after the port fix). **v0.0.4 is NOT uploaded yet** — it
+   must carry the server-port fix AND the 2026-12-01 playtest fixes below,
+   and it must be uploaded BEFORE 12/02 08:00 Taipei (00:00 UTC), or the
+   Dec 2 scheduled post will not appear (deployed v0.0.3 has the port bug).
    Do NOT publish yet — the hackathon requires the app to stay private;
    `devvit publish` is only for after the hackathon if we want it listed.
 2. **Playtest** — `npm run dev` (`devvit playtest`), open the playtest
    subreddit (auto-created, <200 members, Hsiao moderates), create a post
    from the subreddit menu, play on phone + desktop, logged in + logged out.
    Verify the real Redis streak/leaderboard and the scheduled daily post.
+   Retest list after v0.0.4 (from Hark): Space reverses; tab switch 5s and
+   30s (same run, paused, score unchanged); resume does not reverse the
+   ship; desktop Share responds; after 12/02 08:00 Taipei exactly one Dec 2
+   post appears and streak/leaderboard roll over.
 3. **Demo post** — create a public test subreddit, install the app, create a
    public post running the game (menu item or onAppInstall).
 4. **Devpost submission** — by **Taipei 2026-12-09 10:00** (Dec 8, 18:00 PT):
@@ -128,3 +140,69 @@ plain-web fallbacks, so the game is fully playable offline.
   subreddit).
 - Daily posts are per subreddit installation (Redis is installation-scoped):
   streaks and leaderboards do not carry across subreddits.
+
+## Playtest fixes (2026-12-01, from 02's playtest report via Hark)
+
+Playtest 12/01 (10 screenshots, desktop + mobile) found 9 issues; all fixed
+in this repo, none published yet. The menu post works now (first daily post
+created 22:03 Taipei after the port fix).
+
+- **C — tab switch loses the run (must-fix)**: two separate causes.
+  (1) The game-over handler awaited the server round-trip (up to 5s)
+  before showing the card; if the player restarted in between (canvas tap
+  after the 700ms guard), the stale handler popped the previous run's card
+  over the new run. Fix: the card now shows immediately from local state
+  ("Saving…" until the server answers), and the async path only touches
+  the card while its run is still current (engine `runId`, incremented
+  every `reset()`). (2) A canvas-tap restart never hid the card — the
+  overlay's tap-to-dismiss listener was dead code (the overlay has
+  `pointer-events: none`, so it can never be the event target). Fix: the
+  per-frame shell sync hides the card whenever the mode is `playing`, and
+  the dead listener is removed. (3) A webview remount loses the run
+  entirely: the run is now saved to `sessionStorage` on pause, on
+  `visibilitychange` hidden and on `pagehide`, and the next boot restores
+  it as paused (score/stars/level/shields/entities/timers; the spawn
+  stream restarts from the day seed — the PRNG closure state cannot be
+  serialized — spawns stay fair because they always spawn away from the
+  player). The engine already paused on `visibilitychange`; the shell now
+  saves at the same moment.
+- **Resume tap counted as a reverse (must-fix)**: the tap that resumes
+  could also flip the ship. Fix: 300ms input grace after a resume
+  (`RESUME_GRACE_MS`, in both `onTap` and `togglePause` paths; a new run
+  clears it in `reset()`). Tests cover both paths.
+- **D — desktop Share did nothing (must-fix)**: `showShareSheet` (Devvit's
+  own share API) resolves silently on desktop web — the Reddit client
+  handles the effect by copying the post link, with no visible feedback —
+  so the button appeared dead. Fix: try the Web Share API first (always
+  shows a visible sheet where it exists; a dismissal is a cancel, not a
+  failure), then `showShareSheet`, then the clipboard with the result text
+  and the toast "Copied — paste it in a comment". Verified: Devvit Web
+  HAS a share API (`showShareSheet`) but NO comment-posting API, so the
+  clipboard is the only way to get the result card into a comment.
+- **A — cover banner clipped "SLAPJAM #3"**: the 630×500 cover was shown
+  at 460×150 with `object-fit: cover` (crops ~70% vertically). Fix:
+  `object-fit: contain`, height 180px — the whole image shows.
+- **B — no Top 3 when there are no scores**: the splash removed the board
+  entirely. Fix: it now shows "No scores yet today — be the first".
+- **"LEVEL 1 — DRIFT" too dark**: the banner faded with
+  `globalAlpha = bannerT`, so its cyan spent its last second as a dim dark
+  blue on black. Fix: full brightness until the last 0.5s
+  (`bannerT * 2`); the HUD stars line brightened 0.65 → 0.85 white.
+- **Pill row covered by the mute button**: the centered chip ran under the
+  corner buttons on narrow screens. Fix: the chip is left-anchored with
+  `max-width: calc(100% - 118px)` and ellipsis.
+- **Pause button stayed ⏸ while paused**: the shell now syncs the icon
+  every frame (▶ while paused, ⏸ otherwise).
+- **GAME OVER → result card took seconds**: the card waited for the
+  submit round-trip; it now shows immediately ("Saving…" then the server
+  note), and tapping anywhere restarts (the overlay lets taps through).
+
+Tests: 12 daily + 65 engine + 36 server + 26 client smoke = 139 (the old
+115 all still pass). The smoke test now covers the optimistic card, the
+stale-handler race (restart before the submit resolves), the pause icon,
+tab-hide snapshot save, a full remount (fresh bundle evaluation with the
+snapshot in storage), the share clipboard fallback, and the splash
+placeholder. The engine test covers runId and the 300ms grace (both resume
+paths). Not yet verified on Reddit itself: the Dec 2 auto-post (00:00 UTC
+= 08:00 Taipei) needs the deployed version to carry the port fix — upload
+v0.0.4 BEFORE 12/02 08:00 Taipei, or the Dec 2 post will not appear.

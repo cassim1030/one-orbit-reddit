@@ -75,10 +75,33 @@ export async function toast(text) {
 }
 
 /**
- * Share the result text: Devvit's native share sheet inside Reddit,
- * otherwise the clipboard. Returns 'shared' | 'copied' | 'failed'.
+ * Share the result text.
+ *
+ * Order matters (2026-12-01 playtest: desktop Share did nothing visible):
+ * 1. Web Share API first — it always shows a visible sheet where it
+ *    exists, and a user dismissal (AbortError) is a cancel, not a failure.
+ * 2. Devvit's own share sheet (showShareSheet) for Reddit web views
+ *    without navigator.share. Note: on desktop web the Reddit client may
+ *    handle this effect by silently copying the post link instead of
+ *    showing a sheet, which is why it is not first.
+ * 3. Clipboard fallback with the result text itself.
+ *
+ * Devvit Web has a share API (showShareSheet) but NO comment-posting API,
+ * so "paste it in a comment" via the clipboard is the only way to get the
+ * result card into a comment.
+ *
+ * Returns 'shared' | 'copied' | 'cancelled' | 'failed'.
  */
 export async function shareResult(text) {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.share) {
+      await navigator.share({ title: 'ONE ORBIT', text });
+      return 'shared';
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') return 'cancelled';
+    /* blocked or unavailable — fall through */
+  }
   try {
     const b = await loadBridge();
     if (b && typeof b.showShareSheet === 'function') {

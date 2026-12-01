@@ -30,7 +30,12 @@ async function boot() {
       li.textContent = `${i + 1}. ${row.username} — ${row.score}`;
       boardEl.appendChild(li);
     });
-    if (rows.length === 0) boardEl.remove();
+    if (rows.length === 0) {
+      // No scores yet today: say so instead of removing the Top 3 block.
+      const li = document.createElement('li');
+      li.textContent = 'No scores yet today — be the first';
+      boardEl.appendChild(li);
+    }
   } else {
     statsEl.textContent = 'Same orbit for everyone, every day.';
     boardEl.remove();

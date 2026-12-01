@@ -348,5 +348,43 @@ check('one star seeded on the ring', G.starsOnRing.length === 1);
   check('seed clears', O.getDailySeed() === null);
 }
 
+// 25. runId: every reset() is a new run (the shell uses it to tell a stale
+// game-over handler from the current run)
+{
+  freshStart();
+  const r1 = G.runId;
+  freshStart();
+  check('reset increments runId', G.runId === r1 + 1, `r1=${r1} r2=${G.runId}`);
+  check('runId is a number', typeof G.runId === 'number');
+}
+
+// 26. resume grace: the tap that resumes must not also reverse the ship
+{
+  freshStart();
+  const d0 = G.dir;
+  O.togglePause();
+  check('togglePause pauses', G.mode === 'paused');
+  O.onTap(); // resume
+  check('tap resumes from pause', G.mode === 'playing');
+  O.onTap(); // still inside the 300ms grace window
+  check('tap inside resume grace does not reverse', G.dir === d0, 'dir=' + G.dir);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, O.RESUME_GRACE_MS + 50);
+  O.onTap();
+  check('tap after the grace window reverses', G.dir === -d0, 'dir=' + G.dir);
+  // Same grace applies when resuming via the pause button / P key.
+  O.togglePause();
+  O.togglePause(); // resume via togglePause
+  O.onTap();
+  check('grace also applies after togglePause resume', G.dir === -d0, 'dir=' + G.dir);
+}
+
+// 27. level banner / HUD brightness (source-level: the canvas stub cannot
+// observe intermediate fillStyle/globalAlpha values, and test 17 already
+// guards source properties this way)
+{
+  check('banner keeps full brightness until its last 0.5s', src.includes('G.bannerT * 2'));
+  check('HUD stars line is bright', src.includes("rgba(255,255,255,0.85)"));
+}
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

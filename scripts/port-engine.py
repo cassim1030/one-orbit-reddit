@@ -16,6 +16,12 @@ The game logic is copied VERBATIM except for these surgical changes:
      score and show the daily result card.
   5. setSeed / clearSeed / setTitleLabel / setOnGameOver are exposed on the
      existing __ONE_ORBIT__ object.
+  6. Playtest fixes (2026-12-01, Hark via 02's report):
+     - runId increments every reset() so the shell can tell a stale
+       game-over handler (previous run) from the current run.
+     - 300ms input grace after a resume: the resume tap must not reverse.
+     - Level banner stays at full brightness until its last 0.5s (a fading
+       cyan reads as dark blue on black) and the HUD stars line is brighter.
 
 Re-run: python3 scripts/port-engine.py
 Source (read-only, never modified): ../slapjam-3-game/index.html
@@ -38,8 +44,10 @@ src = m.group(1)
 HEADER = """/* ONE ORBIT — game engine (Reddit Devvit Web port).
  *
  * Ported verbatim from the Slapjam #3 entry (../../slapjam-3-game/index.html),
- * which stays frozen. The only changes are the daily-seed RNG plumbing, a
- * settable title label, and a game-over hook — see scripts/port-engine.py.
+ * which stays frozen. The changes are the daily-seed RNG plumbing, a
+ * settable title label, a game-over hook, and the 2026-12-01 playtest fixes
+ * (runId, resume input grace, banner/HUD brightness) — see
+ * scripts/port-engine.py.
  * Single file, zero external dependencies. All art + audio procedural.
  * Loaded as a classic script from game.html; exposes window.__ONE_ORBIT__.
  */
@@ -129,6 +137,71 @@ sub(
     "    setTitleLabel: setTitleLabel, setOnGameOver: setOnGameOver,\n"
     "    getDailySeed: function () { return dailySeed; },\n",
     'expose-api',
+)
+
+# 7. runId: increments every reset() so the shell can tell runs apart.
+sub(
+    "  overAt: 0,\n  blink: 0\n};\n",
+    "  overAt: 0,\n  blink: 0,\n  runId: 0         // increments every reset(); lets the shell tell runs apart\n};\n",
+    'run-id-field',
+)
+sub(
+    "  if (dailySeed !== null) RNG = mulberry32(dailySeed);\n",
+    "  if (dailySeed !== null) RNG = mulberry32(dailySeed);\n"
+    "  G.runId++;\n"
+    "  resumedAt = 0; // a new run has no resume to be graceful about\n",
+    'run-id-increment',
+)
+
+# 8. Resume grace: the tap that resumes must not also reverse the ship.
+sub(
+    "function setOnGameOver(fn) { gameOverHook = (typeof fn === 'function') ? fn : null; }\n",
+    "function setOnGameOver(fn) { gameOverHook = (typeof fn === 'function') ? fn : null; }\n"
+    "var RESUME_GRACE_MS = 300;  // taps in this window after a resume are ignored\n"
+    "var resumedAt = 0;          // Date.now() of the last resume (paused -> playing)\n",
+    'resume-grace-vars',
+)
+sub(
+    "  if (G.mode === 'paused') { G.mode = 'playing'; return; }\n"
+    "  // playing: reverse direction — the whole game\n"
+    "  G.dir *= -1;\n",
+    "  if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); return; }\n"
+    "  // playing: reverse direction — the whole game (but not within the grace\n"
+    "  // window after a resume: the resume tap itself must not reverse)\n"
+    "  if (Date.now() - resumedAt < RESUME_GRACE_MS) return;\n"
+    "  G.dir *= -1;\n",
+    'resume-grace-ontap',
+)
+sub(
+    "function togglePause() {\n"
+    "  if (G.mode === 'playing') G.mode = 'paused';\n"
+    "  else if (G.mode === 'paused') G.mode = 'playing';\n"
+    "}\n",
+    "function togglePause() {\n"
+    "  if (G.mode === 'playing') G.mode = 'paused';\n"
+    "  else if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); }\n"
+    "}\n",
+    'resume-grace-toggle',
+)
+sub(
+    "    getDailySeed: function () { return dailySeed; },\n",
+    "    getDailySeed: function () { return dailySeed; },\n"
+    "    RESUME_GRACE_MS: RESUME_GRACE_MS,\n",
+    'expose-grace',
+)
+
+# 9. Level banner: full brightness until its last 0.5s (a fading cyan reads
+#    as dark blue on black), and a brighter HUD stars line.
+sub(
+    "      ctx.globalAlpha = Math.min(1, G.bannerT);\n",
+    "      // Full brightness until the last 0.5s: a fading cyan reads as dark blue on black.\n"
+    "      ctx.globalAlpha = Math.min(1, G.bannerT * 2);\n",
+    'banner-brightness',
+)
+sub(
+    "    ctx.fillStyle = 'rgba(255,255,255,0.65)'; ctx.font = 'bold 26px system-ui, sans-serif';\n",
+    "    ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.font = 'bold 26px system-ui, sans-serif';\n",
+    'hud-brightness',
 )
 
 DST.write_text(HEADER + src, encoding='utf-8')

@@ -91,7 +91,8 @@ async function main() {
   };
   const elements = {};
   for (const id of ['daily-chip', 'btn-mute', 'btn-pause', 'result-overlay', 'result-text',
-    'result-board', 'result-note', 'btn-copy', 'btn-share', 'btn-again']) {
+    'result-board', 'result-note', 'btn-copy', 'btn-share', 'btn-again',
+    'splash-date', 'splash-stats', 'splash-board', 'btn-play']) {
     elements[id] = makeEl(id);
   }
   // The overlay starts hidden, like the real page.
@@ -99,7 +100,13 @@ async function main() {
   elements['daily-chip']._classes.add('hidden');
 
   const store = {};
+  const sessionStore = {};
+  const bodyChildren = [];
+  const docListeners = {};
+  const winListeners = {};
   let rafQueue = [];
+  let resolveResult = null;
+  const today = new Date().toISOString().slice(0, 10);
   const sandbox = {
     console, Math, JSON, setTimeout, clearTimeout,
     AbortController, URL, Event,
@@ -108,9 +115,9 @@ async function main() {
       getElementById: (id) => (id === 'game' ? canvasStub : elements[id] || null),
       createElement: (tag) => (tag === 'link' ? { relList: { supports: () => true } } : makeEl(tag)),
       querySelectorAll: () => [],
-      addEventListener() {},
+      addEventListener: (type, fn) => { (docListeners[type] = docListeners[type] || []).push(fn); },
       hidden: false,
-      body: { appendChild() {}, removeChild() {} },
+      body: { appendChild: (el) => bodyChildren.push(el), removeChild() {} },
     },
     MutationObserver: class { observe() {} disconnect() {} },
     localStorage: {
@@ -118,8 +125,27 @@ async function main() {
       setItem: (k, v) => { store[k] = String(v); },
       removeItem: (k) => { delete store[k]; },
     },
+    sessionStorage: {
+      getItem: (k) => (k in sessionStore ? sessionStore[k] : null),
+      setItem: (k, v) => { sessionStore[k] = String(v); },
+      removeItem: (k) => { delete sessionStore[k]; },
+    },
     navigator: { clipboard: { writeText: async () => {} } },
-    fetch: async () => ({ ok: false, json: async () => null }),
+    fetch: async (url) => {
+      const u = String(url);
+      if (u.includes('/api/init')) {
+        return { ok: true, json: async () => ({ date: today, loggedIn: true, streak: 2, best: 127, dailyBest: 0, leaderboard: [] }) };
+      }
+      if (u.includes('/api/result')) {
+        // Deferred: the test resolves the submit when it chooses, so the
+        // stale-handler race can be exercised deterministically.
+        return new Promise((resolve) => {
+          resolveResult = () => resolve({ ok: true, json: async () => ({ streak: 3, best: 127, isNewBest: false, leaderboard: [], rank: 1, totalPlayers: 1 }) });
+        });
+      }
+      return { ok: false, json: async () => null };
+    },
+    addEventListener: (type, fn) => { (winListeners[type] = winListeners[type] || []).push(fn); },
     requestAnimationFrame: (cb) => {
       rafQueue.push(cb);
       return rafQueue.length;
@@ -177,7 +203,8 @@ async function main() {
   frames(60);
   check('game runs (score accrues)', O.G.score >= 0 && O.G.time > 0, `score=${O.G.score} time=${O.G.time}`);
 
-  // Force a game over and check the result card appears.
+  // Force a game over: the result card must appear immediately from local
+  // state (no waiting for the server round-trip).
   O.G.stars = 5;
   O.G.time = 12;
   O.G.score = 62;
@@ -185,16 +212,99 @@ async function main() {
   O.G.inv = 0;
   O.G.asteroids = [{ angle: O.G.angle, r: 24, drift: 0 }];
   O.step(0.05);
-  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
   check('game over reached', O.G.mode === 'over', O.G.mode);
-  check('result card shown', !elements['result-overlay']._classes.has('hidden'));
+  check('result card shown immediately (no server wait)', !elements['result-overlay']._classes.has('hidden'));
+  check('card shows Saving… while the submit is in flight', elements['result-note'].textContent === 'Saving…', elements['result-note'].textContent);
   check(
     'result card text is the daily card',
     elements['result-text'].textContent.includes('ONE ORBIT —') &&
       elements['result-text'].textContent.includes('Score 62'),
     elements['result-text'].textContent,
   );
-  check('offline note shown', elements['result-note'].textContent.length > 0, elements['result-note'].textContent);
+  resolveResult(); // let the submit finish
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  check('server note replaces Saving…', elements['result-note'].textContent.includes('Saved to today’s leaderboard.'), elements['result-note'].textContent);
+
+  // A stale game-over handler must not resurrect its card over a newer run:
+  // restart before run 2's submit resolves, then resolve it late.
+  frames(2); // let the tick loop observe 'over'
+  O.startGame(); // run 2
+  frames(2);
+  check('new run hides the previous result card', elements['result-overlay']._classes.has('hidden'));
+  O.G.stars = 3;
+  O.G.time = 8;
+  O.G.score = 38;
+  O.G.shields = 1;
+  O.G.inv = 0;
+  O.G.asteroids = [{ angle: O.G.angle, r: 24, drift: 0 }];
+  O.step(0.05); // game over, run 2
+  check('second run card shown', !elements['result-overlay']._classes.has('hidden'));
+  frames(2);
+  O.startGame(); // run 3, before run 2's submit resolves
+  frames(2);
+  check('third run hides the second card', elements['result-overlay']._classes.has('hidden'));
+  resolveResult(); // run 2's stale submit resolves now
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  check('stale game-over handler does not resurrect the card', elements['result-overlay']._classes.has('hidden'));
+
+  // Pause button icon follows the mode: ▶ while paused, ⏸ while playing.
+  O.togglePause();
+  frames(2);
+  check('pause button shows ▶ while paused', elements['btn-pause'].textContent === '▶', elements['btn-pause'].textContent);
+  O.togglePause();
+  frames(2);
+  check('pause button shows ⏸ while playing', elements['btn-pause'].textContent === '⏸', elements['btn-pause'].textContent);
+
+  // Tab switch mid-run: the engine pauses and the run is saved to
+  // sessionStorage, ready to be restored as paused after a remount.
+  O.G.stars = 8;
+  O.G.time = 2;
+  O.step(0.05); // score recomputes to 82
+  sandbox.document.hidden = true;
+  for (const fn of docListeners.visibilitychange || []) fn();
+  check('tab hide pauses the run', O.G.mode === 'paused', O.G.mode);
+  const snap = JSON.parse(sessionStore.oneorbit_run_snapshot || 'null');
+  check('run snapshot saved on hide', !!snap && snap.score === 82 && snap.mode === 'paused', JSON.stringify(snap));
+  // Simulate a remount: drop the old loops and re-evaluate the bundle
+  // fresh with the snapshot still in storage — boot must restore it.
+  rafQueue = [];
+  moduleCache.clear();
+  const gameModule2 = new vm.SourceTextModule(gameCode, { identifier: gameFile, context: sandbox });
+  await gameModule2.link(linker);
+  await gameModule2.evaluate();
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  const O2 = sandbox.__ONE_ORBIT__;
+  check('remount restores the run as paused', O2.G.mode === 'paused', O2.G.mode);
+  check('remount restores the score', O2.G.score === 82 && O2.G.stars === 8, `score=${O2.G.score} stars=${O2.G.stars}`);
+  frames(2);
+  check('remounted run shows ▶ (paused)', elements['btn-pause'].textContent === '▶', elements['btn-pause'].textContent);
+  sandbox.document.hidden = false;
+
+  // Share on desktop (no navigator.share, no Devvit bridge here): falls
+  // back to the clipboard and says so.
+  elements['btn-share'].click();
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  check(
+    'share falls back to copy with the paste-in-a-comment hint',
+    bodyChildren.some((el) => el.textContent === 'Copied — paste it in a comment'),
+    JSON.stringify(bodyChildren.map((el) => el.textContent)),
+  );
+
+  // Splash with no scores today: the Top 3 block shows a placeholder
+  // instead of disappearing.
+  const splashBundle = fs.readdirSync(ASSETS).find((f) => f.startsWith('splash-') && f.endsWith('.js'));
+  if (!splashBundle) throw new Error('no built splash bundle in dist/client/assets');
+  const splashCode = fs.readFileSync(path.join(ASSETS, splashBundle), 'utf8');
+  const splashModule = new vm.SourceTextModule(splashCode, { identifier: path.join(ASSETS, splashBundle), context: sandbox });
+  await splashModule.link(linker);
+  await splashModule.evaluate();
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  check(
+    'empty leaderboard shows the be-the-first placeholder',
+    elements['splash-board'].children.some((li) => li.textContent === 'No scores yet today — be the first'),
+    JSON.stringify(elements['splash-board'].children.map((li) => li.textContent)),
+  );
+  check('splash stats show the streak', elements['splash-stats'].textContent.includes('Best 127'), elements['splash-stats'].textContent);
 
   console.log(`\n${passed} passed`);
 }
