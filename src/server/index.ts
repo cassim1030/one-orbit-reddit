@@ -6,6 +6,7 @@
 //   POST /api/result                 submit a finished run (logged-in only)
 //   GET  /api/leaderboard?date=...   today's top scores
 //   POST /internal/menu/post-daily        moderator menu: post today's game
+//   POST /internal/menu/post-test         moderator menu: post a fresh test game
 //   POST /internal/scheduler/daily-post   midnight UTC: post today's game
 //
 // Local mode (ONE_ORBIT_LOCAL=1): in-memory store instead of Redis, static
@@ -21,7 +22,7 @@ import {
   todayString,
   validateScore,
 } from '../shared/daily.js';
-import { createDailyPost } from './dailyPost.js';
+import { createDailyPost, createTestPost, APP_VERSION } from './dailyPost.js';
 import { getStore } from './store.js';
 
 const LOCAL = process.env.ONE_ORBIT_LOCAL === '1';
@@ -170,6 +171,30 @@ async function handleDailyPost(_req: Request, res: Response, toast: boolean): Pr
 
 app.post('/internal/menu/post-daily', (req: Request, res: Response) => {
   void handleDailyPost(req, res, true);
+});
+
+// Fresh test post with the current build (v0.0.6). Bypasses the daily
+// once-a-day rule on purpose: after an upload, the retest needs a new post
+// so the tester can confirm the version tag before playing.
+app.post('/internal/menu/post-test', async (req: Request, res: Response) => {
+  try {
+    const { subredditName } = ctxInfo();
+    if (!subredditName) {
+      res.status(400).json({ error: 'no-subreddit' });
+      return;
+    }
+    const result = await createTestPost(subredditName, APP_VERSION);
+    res.json({
+      showToast: {
+        text: `Posted a test game (${APP_VERSION}).`,
+        appearance: 'success',
+      },
+      ...result,
+    });
+  } catch (err) {
+    console.error('test post failed:', err);
+    res.status(500).json({ error: 'test-post-failed' });
+  }
 });
 
 app.post('/internal/scheduler/daily-post', (req: Request, res: Response) => {

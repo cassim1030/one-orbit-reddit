@@ -188,6 +188,13 @@ async function main() {
       check('bad date param falls back to today', r.json.date === TODAY, r.json.date);
     }
 
+    // 10. test-post menu route is wired (local mode has no subreddit).
+    {
+      const r = await req('/internal/menu/post-test', { method: 'POST' });
+      check('post-test route returns 400 without subreddit', r.status === 400, r.status + ' ' + r.text);
+      check('post-test error is no-subreddit', r.json && r.json.error === 'no-subreddit', r.text);
+    }
+
     console.log(`\n${passed} passed`);
   } finally {
     stop();

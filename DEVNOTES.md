@@ -230,3 +230,39 @@ looked like a jump on return. The fix is three layers, all in the port
 - The port script (`scripts/port-engine.py`, edit 10) owns the engine
   changes, so a re-port keeps them; the shell change is in
   `src/client/game.js`. Repro script: `~/workspace/makefun/repro-oneorbit-v005.mjs`.
+- Uploading is not installing: `devvit upload` (20:41, version 0.0.5,
+  private, no publish) left the test subreddit on v0.0.4 — the "already
+  installed" warning means the install step was skipped. Always verify
+  with `devvit list installs <subreddit>` and update explicitly with
+  `devvit install <subreddit> one-orbit-daily@<version>` (20:41: installed
+  0.0.5, verified). The upload itself needed a fresh login first
+  (`devvit login --copy-paste`, Hsiao authorizing in his own Chrome);
+  the trailing `403 Blocked` on user-info is the VM egress block and
+  does not stop the upload.
+
+## v0.0.6 — version tag + test-post menu (2026-12-02, Hark decision A)
+- Team 02 retest (21:26) failed tab-switch 3/8 and could not confirm the
+  version anywhere on screen (no version shown on cover, HUD, pause,
+  results, or the "..." menu). Hark: pick A, plus one step — do NOT change
+  the pause logic (C) yet (it would mix two unknowns) and do NOT wait for
+  tomorrow's auto-post (B, wastes ~10h). Instead: show the version on
+  screen, re-upload privately, open a NEW test post, have 02 hard-refresh
+  and confirm the version first, then retest; only if the new build still
+  fails, do C.
+- Version tag: `#version-tag` ("v0.0.6", bottom-left, 11px, translucent,
+  pointer-events none) in game.html (absolute in #stage) and splash.html
+  (in flow under the hint). Shell-only change — engine untouched.
+- New moderator menu item "Post a test game" (`/internal/menu/post-test`,
+  `createTestPost` in dailyPost.ts): submits a fresh post titled
+  "ONE ORBIT — Test build v0.0.6" with the default entry. Deliberately
+  bypasses the daily once-a-day store, so a retest gets a new post even
+  when today's daily post already exists. A moderator must click it in
+  the test subreddit; there is no CLI way to trigger a menu endpoint.
+- Upload 22:29 first attempt failed at "Failed to fetch user info: 403
+  Blocked" (VM egress block, login check gates the upload); immediate
+  retry succeeded, auto-bumped to 0.0.6. Installed to
+  r/one_orbit_daily_dev2 @0.0.6, verified with `devvit list installs`.
+- 02's retest screenshots (9) kept in retest-v005-shots/ (not committed):
+  cover shows no version anywhere; game-over card at 115 corroborates
+  the tab-switch failure. They cannot tell the version — that is what
+  the v0.0.6 tag is for.

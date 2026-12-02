@@ -26,6 +26,13 @@ canvas { display: block; height: 100dvh; width: auto; max-width: 100vw; touch-ac
   background: rgba(5,6,15,.55); color: #fff; border: 1px solid rgba(255,255,255,.25); cursor: pointer;
 }
 
+/* ---- build version tag (v0.0.6): proves which build a post is serving. ---- */
+#version-tag {
+  position: absolute; left: 10px; bottom: max(8px, env(safe-area-inset-bottom)); z-index: 5;
+  pointer-events: none; color: rgba(255,255,255,.45); font-size: 11px; font-weight: 600; letter-spacing: .5px;
+}
+#splash #version-tag { position: static; margin: 8px 0 0; }
+
 /* ---- result card overlay (pointer-events pass through except the card) ---- */
 #result-overlay {
   position: absolute; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center;

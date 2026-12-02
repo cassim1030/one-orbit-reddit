@@ -6,6 +6,12 @@ import { reddit } from '@devvit/web/server';
 import { prettyDate, todayString } from '../shared/daily.js';
 import type { Store } from './store.js';
 
+// Current build version, shown in the client version tag (game.html,
+// splash.html) and in test-post titles. MUST match the version the Devvit
+// CLI assigns on the next upload (auto-bump: 0.0.5 -> 0.0.6); verify the
+// upload output before telling anyone the build is live.
+export const APP_VERSION = 'v0.0.6';
+
 export interface DailyPostResult {
   date: string;
   skipped: boolean;
@@ -32,5 +38,26 @@ export async function createDailyPost(store: Store, subredditName: string): Prom
     },
   });
   await store.setLastDailyPost(date);
+  return { date, skipped: false, postId: post.id, postUrl: post.url };
+}
+
+// Creates a one-off test post with the current build, for retesting after
+// an upload. Deliberately NOT idempotent and does NOT touch the daily
+// store: the daily post is one-per-day, and a retest needs a fresh post
+// (an existing post may keep serving a cached older build).
+export async function createTestPost(subredditName: string, version: string): Promise<DailyPostResult> {
+  const date = todayString();
+  const post = await reddit.submitCustomPost({
+    subredditName,
+    title: `ONE ORBIT — Test build ${version}`,
+    entry: 'default',
+    postData: { date },
+    textFallback: {
+      text:
+        `ONE ORBIT test build ${version} for ${prettyDate(date)}.\n\n` +
+        'Same orbit, same rules — this post is for testing the current build only. ' +
+        'The version tag in the bottom-left corner shows which build this post serves.',
+    },
+  });
   return { date, skipped: false, postId: post.id, postUrl: post.url };
 }

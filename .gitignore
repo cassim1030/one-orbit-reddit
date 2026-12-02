@@ -2,3 +2,6 @@ node_modules/
 .DS_Store
 dist/
 .env
+deploy-*.log
+devvit-login.log
+retest-v005-shots/
