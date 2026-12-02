@@ -2,9 +2,10 @@
  *
  * Ported verbatim from the Slapjam #3 entry (../../slapjam-3-game/index.html),
  * which stays frozen. The changes are the daily-seed RNG plumbing, a
- * settable title label, a game-over hook, and the 2026-12-01 playtest fixes
- * (runId, resume input grace, banner/HUD brightness) — see
- * scripts/port-engine.py.
+ * settable title label, a game-over hook, the 2026-12-01 playtest fixes
+ * (runId, resume input grace, banner/HUD brightness) and the 2026-12-02
+ * v0.0.5 tab-switch pause fix (pauseGame, blur/pagehide nets, frame-gap
+ * guard) — see scripts/port-engine.py.
  * Single file, zero external dependencies. All art + audio procedural.
  * Loaded as a classic script from game.html; exposes window.__ONE_ORBIT__.
  */
@@ -231,6 +232,11 @@ function onTap() {
 function togglePause() {
   if (G.mode === 'playing') G.mode = 'paused';
   else if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); }
+}
+// Pause only, never resumes: safe to call from every 'user is leaving'
+// signal (hide / blur / pagehide) and from the shell, even twice.
+function pauseGame() {
+  if (G.mode === 'playing') G.mode = 'paused';
 }
 function toggleMute() {
   muted = !muted;
@@ -531,9 +537,21 @@ function draw() {
 
 // ---- main loop ----
 var lastT = 0;
+// A frame gap over this long means the loop was suspended (hidden tab,
+// throttled rAF, device sleep) — see the guard in frame() below.
+var FRAME_GAP_S = 0.25;
 function frame(t) {
   var dt = lastT ? (t - lastT) / 1000 : 0.016;
   lastT = t;
+  if (dt > FRAME_GAP_S) {
+    // Drop this frame so the run cannot advance while unseen, and park
+    // the run paused so the player returns to a frozen game, not a
+    // game-over screen. step() already clamps one dt to 0.05s, but
+    // throttled background frames would still creep the run forward
+    // 0.05s at a time — that creep is what killed runs on tab switches.
+    pauseGame();
+    dt = 0;
+  }
   step(dt);
   draw();
   requestAnimationFrame(frame);
@@ -546,9 +564,15 @@ canvas.addEventListener('touchstart', function (e) { e.preventDefault(); }, { pa
 document.addEventListener('keydown', function (e) {
   if (handleKey(e.code)) e.preventDefault();
 });
+// The player left the page: park the run paused. visibilitychange
+// alone is not enough — in an embedded webview the document may never
+// report hidden while the game keeps running, so blur and pagehide
+// are second and third nets for the same signal.
 document.addEventListener('visibilitychange', function () {
-  if (document.hidden && G.mode === 'playing') G.mode = 'paused';
+  if (document.hidden) pauseGame();
 });
+window.addEventListener('blur', function () { pauseGame(); });
+window.addEventListener('pagehide', function () { pauseGame(); });
 
 // expose internals for the Node logic test harness
 if (typeof globalThis !== 'undefined') {
@@ -562,6 +586,7 @@ if (typeof globalThis !== 'undefined') {
     setTitleLabel: setTitleLabel, setOnGameOver: setOnGameOver,
     getDailySeed: function () { return dailySeed; },
     RESUME_GRACE_MS: RESUME_GRACE_MS,
+    pauseGame: pauseGame,
     constants: { W: W, H: H, ORBIT_R: ORBIT_R, ORB_R: ORB_R }
   };
 }

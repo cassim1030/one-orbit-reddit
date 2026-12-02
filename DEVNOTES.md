@@ -32,14 +32,14 @@ esbuild-bundled Express server — the server build mirrors the official
   scoped) in production; in-memory store in local mode. Daily posts via
   `submitCustomPost` with `postData: { date }`: scheduler at 00:00 UTC,
   moderator menu item, and onAppInstall trigger — idempotent (one post/day).
-- **Tests** (`test/`): 12 daily-logic tests, 65 engine checks (the Slapjam
+- **Tests** (`test/`): 12 daily-logic tests, 75 engine checks (the Slapjam
   suite plus seed determinism / re-seed / hook / title-label / runId /
-  resume-grace tests), 36 server end-to-end checks (streaks across days,
-  validation rejections, leaderboard ordering), 26 client smoke checks
+  resume-grace / tab-switch-pause tests), 36 server end-to-end checks (streaks across days,
+  validation rejections, leaderboard ordering), 31 client smoke checks
   (the real built bundle executed in a vm: boot → play → game over →
   result card, plus the optimistic card, the stale-handler race, the
   pause icon, tab-hide snapshot save, a full remount, the share clipboard
-  fallback, and the splash placeholder).
+  fallback, the splash placeholder, blur pause, and the frame-gap guard).
 
 ## How to run / test (no Reddit login needed)
 
@@ -197,8 +197,8 @@ created 22:03 Taipei after the port fix).
   submit round-trip; it now shows immediately ("Saving…" then the server
   note), and tapping anywhere restarts (the overlay lets taps through).
 
-Tests: 12 daily + 65 engine + 36 server + 26 client smoke = 139 (the old
-115 all still pass). The smoke test now covers the optimistic card, the
+Tests: 12 daily + 75 engine + 36 server + 31 client smoke = 154 (the old
+139 all still pass). The smoke test now covers the optimistic card, the
 stale-handler race (restart before the submit resolves), the pause icon,
 tab-hide snapshot save, a full remount (fresh bundle evaluation with the
 snapshot in storage), the share clipboard fallback, and the splash
@@ -206,3 +206,27 @@ placeholder. The engine test covers runId and the 300ms grace (both resume
 paths). Not yet verified on Reddit itself: the Dec 2 auto-post (00:00 UTC
 = 08:00 Taipei) needs the deployed version to carry the port fix — upload
 v0.0.4 BEFORE 12/02 08:00 Taipei, or the Dec 2 post will not appear.
+
+## v0.0.5 — tab-switch pause + resume jump (2026-12-02)
+
+Team 02's v0.0.4 retest found two linked failures: switching tabs for 5s
+or 30s let the run keep going (back to a Game Over at 115), and resuming
+from pause showed the ship ~half a circle forward of where it was left.
+Root cause, reproduced locally with a real tab switch: in the embedded
+webview the document never reports hidden, so the visibilitychange pause
+never fired — and throttled background rAF frames still crept the run
+forward 0.05s at a time (step()'s clamp), which both killed the run and
+looked like a jump on return. The fix is three layers, all in the port
+(the Slapjam original stays frozen):
+- `pauseGame()` (engine, exposed for the shell): pauses without ever
+  resuming, safe to call twice. The engine now pauses on visibilitychange
+  hidden, `window` blur, and pagehide; the shell pauses and saves the
+  snapshot on the same three signals.
+- `frame()` drops any frame whose gap exceeds 0.25s and parks the run
+  paused: the backstop when no leave-signal fires at all. Verified with
+  a real browser tab switch — the run freezes within ~0.5s of leaving
+  (the browser's own throttle lag) and resumes with no jump (max 0.23 rad
+  per 100ms frame after resume, vs ~0.2 normal).
+- The port script (`scripts/port-engine.py`, edit 10) owns the engine
+  changes, so a re-port keeps them; the shell change is in
+  `src/client/game.js`. Repro script: `~/workspace/makefun/repro-oneorbit-v005.mjs`.

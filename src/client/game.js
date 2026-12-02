@@ -12,6 +12,9 @@
 // - A run interrupted by a tab switch / webview remount is saved to
 //   sessionStorage and restored as paused on the next boot.
 // - The pause button shows ▶ while paused (what a tap will do next).
+// - v0.0.5 (2026-12-02): leaving the page pauses the run (hide / blur /
+//   pagehide) and the engine drops any frame after a >0.25s gap, so a
+//   throttled background loop can no longer creep the run to game over.
 import {
   todayString,
   isValidDateString,
@@ -306,13 +309,21 @@ async function boot() {
   // none in CSS), so tapping anywhere restarts — there is no separate
   // tap-to-dismiss handler to keep in sync.
 
-  // 5. Lifecycle: save the run when the page hides (rAF stops while hidden,
-  // so the tick loop below cannot be relied on for this), and re-sync the
-  // card when the page comes back from the back-forward cache.
+  // 5. Lifecycle: park the run paused and save it whenever the player
+  // leaves (tab switch / app switch / navigation). The engine pauses on
+  // the same signals; the shell pauses too (idempotent) and saves the
+  // snapshot synchronously, because rAF stops while hidden and the tick
+  // loop below cannot be relied on for this. A saved run is restored as
+  // paused on the next boot (3b).
+  function pauseAndSave() {
+    O.pauseGame();
+    saveRunSnapshot();
+  }
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) saveRunSnapshot();
+    if (document.hidden) pauseAndSave();
   });
-  window.addEventListener('pagehide', () => saveRunSnapshot());
+  window.addEventListener('blur', pauseAndSave);
+  window.addEventListener('pagehide', pauseAndSave);
   document.addEventListener('pageshow', (e) => {
     if (e.persisted && O.G.mode !== 'over') hideOverlay();
   });

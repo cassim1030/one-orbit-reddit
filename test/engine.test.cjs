@@ -38,6 +38,9 @@ function runFrames(n) {
     cb(16 * (i + 1));
   }
 }
+// Listeners the engine registers, so the tests can fire them like a browser.
+const docListeners = {};
+const winListeners = {};
 const canvasStub = {
   width: 720, height: 1280, style: {},
   getContext: () => ctx,
@@ -49,12 +52,13 @@ const sandbox = {
   console, Math, JSON, setTimeout, clearTimeout,
   document: {
     getElementById: () => canvasStub,
-    addEventListener() {},
+    addEventListener: (t, fn) => { (docListeners[t] = docListeners[t] || []).push(fn); },
     createElement: () => ({ getContext: () => ctx }),
     hidden: false
   },
   window: {
-    addEventListener() {}, requestAnimationFrame(cb) { rafCallback = cb; },
+    addEventListener: (t, fn) => { (winListeners[t] = winListeners[t] || []).push(fn); },
+    requestAnimationFrame(cb) { rafCallback = cb; },
     innerWidth: 720, innerHeight: 1280, devicePixelRatio: 1
   },
   localStorage: {
@@ -384,6 +388,48 @@ check('one star seeded on the ring', G.starsOnRing.length === 1);
 {
   check('banner keeps full brightness until its last 0.5s', src.includes('G.bannerT * 2'));
   check('HUD stars line is bright', src.includes("rgba(255,255,255,0.85)"));
+}
+
+// 28. v0.0.5 tab-switch pause: leaving the page parks the run paused,
+// and a frame after a long gap is dropped, not played.
+{
+  freshStart();
+  stepN(1);
+  O.pauseGame();
+  check('pauseGame pauses a running game', G.mode === 'paused', G.mode);
+  const a0 = G.angle;
+  O.step(1);
+  check('angle frozen after pauseGame', G.angle === a0);
+  O.pauseGame();
+  check('pauseGame is a no-op when already paused', G.mode === 'paused', G.mode);
+  O.onTap(); // resume
+  check('resume after pauseGame works', G.mode === 'playing', G.mode);
+  // window blur pauses (the second net: the document may never report hidden)
+  for (const fn of winListeners.blur || []) fn();
+  check('window blur pauses the run', G.mode === 'paused', G.mode);
+  O.onTap(); // resume
+  // pagehide pauses too
+  for (const fn of winListeners.pagehide || []) fn();
+  check('pagehide pauses the run', G.mode === 'paused', G.mode);
+  O.onTap(); // resume
+  // visibilitychange with the document hidden pauses
+  sandbox.document.hidden = true;
+  for (const fn of docListeners.visibilitychange || []) fn();
+  check('visibilitychange hidden pauses the run', G.mode === 'paused', G.mode);
+  sandbox.document.hidden = false;
+  O.onTap(); // resume
+  // A frame after a 5s gap is dropped and parks the run paused: the
+  // angle and clock must not move at all.
+  runFrames(5); // establish lastT on the rAF loop
+  const a1 = G.angle, t1 = G.time;
+  const cb = rafCallback;
+  rafCallback = null;
+  cb(16 * 5 + 5000); // 5s after the last frame
+  check('huge frame gap parks the run paused', G.mode === 'paused', G.mode);
+  check('huge frame gap does not move the ship', G.angle === a1 && G.time === t1,
+    `angle ${a1} -> ${G.angle}, time ${t1} -> ${G.time}`);
+  O.onTap();
+  check('tap resumes after a gap pause', G.mode === 'playing', G.mode);
 }
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

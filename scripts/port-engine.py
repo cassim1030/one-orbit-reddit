@@ -22,6 +22,15 @@ The game logic is copied VERBATIM except for these surgical changes:
      - 300ms input grace after a resume: the resume tap must not reverse.
      - Level banner stays at full brightness until its last 0.5s (a fading
        cyan reads as dark blue on black) and the HUD stars line is brighter.
+  7. Playtest fixes (2026-12-02, v0.0.5: tab-switch pause + resume jump):
+     - pauseGame() pauses without ever resuming (safe to call twice).
+     - blur + pagehide join visibilitychange as pause signals: in an
+       embedded webview the document may never report hidden while the
+       game keeps running, so one signal alone loses runs.
+     - frame() drops any frame whose gap exceeds 0.25s and parks the run
+       paused: throttled background frames used to creep the run forward
+       0.05s at a time (step()'s clamp) until it died unseen, and the
+       ship looked like it jumped half a circle on return.
 
 Re-run: python3 scripts/port-engine.py
 Source (read-only, never modified): ../slapjam-3-game/index.html
@@ -45,9 +54,10 @@ HEADER = """/* ONE ORBIT — game engine (Reddit Devvit Web port).
  *
  * Ported verbatim from the Slapjam #3 entry (../../slapjam-3-game/index.html),
  * which stays frozen. The changes are the daily-seed RNG plumbing, a
- * settable title label, a game-over hook, and the 2026-12-01 playtest fixes
- * (runId, resume input grace, banner/HUD brightness) — see
- * scripts/port-engine.py.
+ * settable title label, a game-over hook, the 2026-12-01 playtest fixes
+ * (runId, resume input grace, banner/HUD brightness) and the 2026-12-02
+ * v0.0.5 tab-switch pause fix (pauseGame, blur/pagehide nets, frame-gap
+ * guard) — see scripts/port-engine.py.
  * Single file, zero external dependencies. All art + audio procedural.
  * Loaded as a classic script from game.html; exposes window.__ONE_ORBIT__.
  */
@@ -202,6 +212,77 @@ sub(
     "    ctx.fillStyle = 'rgba(255,255,255,0.65)'; ctx.font = 'bold 26px system-ui, sans-serif';\n",
     "    ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.font = 'bold 26px system-ui, sans-serif';\n",
     'hud-brightness',
+)
+
+# 10. v0.0.5 tab-switch pause fix (2026-12-02): the run must freeze the
+#     moment the player leaves the page, however the embed reports it.
+sub(
+    "function togglePause() {\n"
+    "  if (G.mode === 'playing') G.mode = 'paused';\n"
+    "  else if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); }\n"
+    "}\n",
+    "function togglePause() {\n"
+    "  if (G.mode === 'playing') G.mode = 'paused';\n"
+    "  else if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); }\n"
+    "}\n"
+    "// Pause only, never resumes: safe to call from every 'user is leaving'\n"
+    "// signal (hide / blur / pagehide) and from the shell, even twice.\n"
+    "function pauseGame() {\n"
+    "  if (G.mode === 'playing') G.mode = 'paused';\n"
+    "}\n",
+    'pause-game-fn',
+)
+sub(
+    "document.addEventListener('visibilitychange', function () {\n"
+    "  if (document.hidden && G.mode === 'playing') G.mode = 'paused';\n"
+    "});\n",
+    "// The player left the page: park the run paused. visibilitychange\n"
+    "// alone is not enough — in an embedded webview the document may never\n"
+    "// report hidden while the game keeps running, so blur and pagehide\n"
+    "// are second and third nets for the same signal.\n"
+    "document.addEventListener('visibilitychange', function () {\n"
+    "  if (document.hidden) pauseGame();\n"
+    "});\n"
+    "window.addEventListener('blur', function () { pauseGame(); });\n"
+    "window.addEventListener('pagehide', function () { pauseGame(); });\n",
+    'pause-signals',
+)
+sub(
+    "var lastT = 0;\n"
+    "function frame(t) {\n"
+    "  var dt = lastT ? (t - lastT) / 1000 : 0.016;\n"
+    "  lastT = t;\n"
+    "  step(dt);\n"
+    "  draw();\n"
+    "  requestAnimationFrame(frame);\n"
+    "}\n",
+    "var lastT = 0;\n"
+    "// A frame gap over this long means the loop was suspended (hidden tab,\n"
+    "// throttled rAF, device sleep) — see the guard in frame() below.\n"
+    "var FRAME_GAP_S = 0.25;\n"
+    "function frame(t) {\n"
+    "  var dt = lastT ? (t - lastT) / 1000 : 0.016;\n"
+    "  lastT = t;\n"
+    "  if (dt > FRAME_GAP_S) {\n"
+    "    // Drop this frame so the run cannot advance while unseen, and park\n"
+    "    // the run paused so the player returns to a frozen game, not a\n"
+    "    // game-over screen. step() already clamps one dt to 0.05s, but\n"
+    "    // throttled background frames would still creep the run forward\n"
+    "    // 0.05s at a time — that creep is what killed runs on tab switches.\n"
+    "    pauseGame();\n"
+    "    dt = 0;\n"
+    "  }\n"
+    "  step(dt);\n"
+    "  draw();\n"
+    "  requestAnimationFrame(frame);\n"
+    "}\n",
+    'frame-gap-guard',
+)
+sub(
+    "    RESUME_GRACE_MS: RESUME_GRACE_MS,\n",
+    "    RESUME_GRACE_MS: RESUME_GRACE_MS,\n"
+    "    pauseGame: pauseGame,\n",
+    'expose-pause',
 )
 
 DST.write_text(HEADER + src, encoding='utf-8')

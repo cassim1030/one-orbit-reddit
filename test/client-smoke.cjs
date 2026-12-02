@@ -280,6 +280,25 @@ async function main() {
   check('remounted run shows ▶ (paused)', elements['btn-pause'].textContent === '▶', elements['btn-pause'].textContent);
   sandbox.document.hidden = false;
 
+  // Window blur pauses the run too (the second net for leaving the page:
+  // an embedded webview may never report the document hidden).
+  O2.togglePause(); // resume the remounted run
+  frames(2);
+  check('remounted run resumes', O2.G.mode === 'playing', O2.G.mode);
+  for (const fn of winListeners.blur || []) fn();
+  check('window blur pauses the run', O2.G.mode === 'paused', O2.G.mode);
+  const snap2 = JSON.parse(sessionStore.oneorbit_run_snapshot || 'null');
+  check('run snapshot saved on blur', !!snap2 && snap2.score === 82 && snap2.mode === 'paused', JSON.stringify(snap2));
+  // A frame after a 5s gap is dropped, not played: the run must not move.
+  O2.togglePause(); // resume
+  frames(2);
+  const aBefore = O2.G.angle, tBefore = O2.G.time;
+  frameT += 5000; // the next rAF callback arrives 5s late
+  frames(1);
+  check('huge frame gap parks the run paused', O2.G.mode === 'paused', O2.G.mode);
+  check('huge frame gap does not move the ship', O2.G.angle === aBefore && O2.G.time === tBefore,
+    `angle ${aBefore} -> ${O2.G.angle}, time ${tBefore} -> ${O2.G.time}`);
+
   // Share on desktop (no navigator.share, no Devvit bridge here): falls
   // back to the clipboard and says so.
   elements['btn-share'].click();
