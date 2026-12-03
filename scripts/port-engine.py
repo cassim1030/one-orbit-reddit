@@ -46,6 +46,24 @@ The game logic is copied VERBATIM except for these surgical changes:
        no webview-visibility lifecycle event (onUnmount is deprecated) and
        the host interval would be throttled the same way. Wall-clock
        driver deferred (both: a refactor for later).
+  9. v0.0.8 (2026-12-03, after Grok + Claude round 2 on the v0.0.7 retest):
+     the retest proved the game can run at full 60fps in the background
+     with NO visibility signal at all, so all three v0.0.7 gates miss it.
+     - Worker heartbeat (Claude's scheme A, the fast net) lives in the
+       shell (game.js + public/heartbeat.worker.js): the Worker's timer is
+       throttled to ~1fps in the background while main-thread rAF keeps
+       running, so a missing beat means hidden. The shell pauses the run
+       when no beat arrives for 800ms.
+     - Engine-side no-input watchdog (Grok's scheme B, the backup): 8s
+       without any pointer/key activity while playing parks the run
+       paused. The game is tap-to-reverse, so a real player taps every
+       second or two.
+     - NOT used: hasFocus() (both advisors only as a supplement; a false
+       "no focus" in a native-app webview would pause the game under the
+       player's fingers), wall-clock / drift (at full-speed background play
+       the gap and the drift are both ~0, so they only catch the throttled
+       case v0.0.7 already covers), and the Blocks useInterval heartbeat
+       (this is a Devvit Web app, not Blocks — there is no Blocks host).
 
 Re-run: python3 scripts/port-engine.py
 Source (read-only, never modified): ../slapjam-3-game/index.html
@@ -72,9 +90,12 @@ HEADER = """/* ONE ORBIT — game engine (Reddit Devvit Web port).
  * settable title label, a game-over hook, the 2026-12-01 playtest fixes
  * (runId, resume input grace, banner/HUD brightness), the 2026-12-02
  * v0.0.5 tab-switch pause fix (pauseGame, blur/pagehide nets, frame-gap
- * guard), and the 2026-12-03 v0.0.7 loop-stop + watchdog fix (pause stops
+ * guard), the 2026-12-03 v0.0.7 loop-stop + watchdog fix (pause stops
  * the rAF loop, resume resets the clock, frame hard-gates on visibility /
- * gap / sustained slow frames) — see scripts/port-engine.py.
+ * gap / sustained slow frames), and the 2026-12-03 v0.0.8 no-input
+ * watchdog (8s without any pointer/key activity parks the run paused;
+ * the Worker heartbeat in the shell is the fast net for the
+ * full-speed-background case) — see scripts/port-engine.py.
  * Single file, zero external dependencies. All art + audio procedural.
  * Loaded as a classic script from game.html; exposes window.__ONE_ORBIT__.
  */
@@ -446,6 +467,115 @@ sub(
     "    startLoop: startLoop,\n"
     "    getPauseReason: function () { return pauseReason; },\n",
     'expose-loop-v007',
+)
+
+# 12. v0.0.8 no-input watchdog (2026-12-03, after Grok + Claude round 2):
+# v0.0.7's retest proved the game can run at full 60fps in the background
+# with NO visibility signal at all (visibilitychange / blur / pagehide never
+# fire, rAF dt stays 0.016) — so all three v0.0.7 hard gates miss it and the
+# run dies unseen at the fixed 105-point point. The Worker heartbeat in the
+# shell (game.js) is the fast net for that case; this engine-side watchdog
+# is the backup when the Worker cannot run. Grok's scheme B: the game is
+# tap-to-reverse, a real player taps every second or two, so 8s without any
+# pointer/key activity means the player is gone. hasFocus() is NOT used:
+# both advisors suggested it only as a supplement, and in a native-app
+# webview a false "no focus" during normal play would pause the game
+# under the player's fingers. Wall-clock / drift detection is NOT used
+# either: at full-speed background play dt is 0.016, so the wall gap and
+# the game/wall drift are both ~0 — it only catches the throttled case the
+# v0.0.7 gates already cover. The Blocks useInterval heartbeat both
+# advisors sketched does not apply here: this is a Devvit Web app
+# (devvit.json, src/client + src/server), not Blocks, so there is no
+# Blocks host to postMessage from.
+sub(
+    "var SLOW_FRAMES_MAX = 3;\n"
+    "var slowFrames = 0;\n",
+    "var SLOW_FRAMES_MAX = 3;\n"
+    "var slowFrames = 0;\n"
+    "// v0.0.8 no-input watchdog (see group 12): 8s without any pointer/key\n"
+    "// activity while playing means the player left, however the embed\n"
+    "// reports visibility. Updated on every input (document level, so taps\n"
+    "// on the shell's buttons count too) and on every start / resume.\n"
+    "var NO_INPUT_MS = 8000;\n"
+    "var lastInputT = 0; // Date.now() of the last pointer/key activity\n",
+    'no-input-vars',
+)
+sub(
+    "  G.runId++;\n"
+    "  resumedAt = 0; // a new run has no resume to be graceful about\n",
+    "  G.runId++;\n"
+    "  resumedAt = 0; // a new run has no resume to be graceful about\n"
+    "  lastInputT = Date.now(); // a new run starts with the player present\n",
+    'no-input-reset',
+)
+sub(
+    "function onTap() {\n"
+    "  ensureAudio();\n",
+    "function onTap() {\n"
+    "  lastInputT = Date.now();\n"
+    "  ensureAudio();\n",
+    'no-input-ontap',
+)
+sub(
+    "  else if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); startLoop(); }\n"
+    "}\n"
+    "// Pause only, never resumes: safe to call from every 'user is leaving'\n",
+    "  else if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); lastInputT = Date.now(); startLoop(); }\n"
+    "}\n"
+    "// Pause only, never resumes: safe to call from every 'user is leaving'\n",
+    'no-input-toggle-resume',
+)
+sub(
+    "var pauseReason = ''; // visibility | large-dt | slow-frames | blur | pagehide | manual | signal\n",
+    "var pauseReason = ''; // visibility | large-dt | slow-frames | blur | pagehide | manual | signal | no-input | worker-timeout\n",
+    'pause-reason-no-input',
+)
+sub(
+    "    // Hard gate 3: sustained slow frames (throttled rAF) — park the run paused.\n"
+    "    if (dt > SLOW_FRAME_S) {\n"
+    "      slowFrames++;\n"
+    "      if (slowFrames >= SLOW_FRAMES_MAX) { pauseGame('slow-frames'); return; }\n"
+    "    } else {\n"
+    "      slowFrames = 0;\n"
+    "    }\n"
+    "    step(Math.min(dt, 0.05));\n",
+    "    // Hard gate 3: sustained slow frames (throttled rAF) — park the run paused.\n"
+    "    if (dt > SLOW_FRAME_S) {\n"
+    "      slowFrames++;\n"
+    "      if (slowFrames >= SLOW_FRAMES_MAX) { pauseGame('slow-frames'); return; }\n"
+    "    } else {\n"
+    "      slowFrames = 0;\n"
+    "    }\n"
+    "    // Hard gate 4: no input for a while — the player left, even if the\n"
+    "    // page still reports visible and rAF still runs at full speed.\n"
+    "    // (The Worker heartbeat in the shell is the fast net for this\n"
+    "    // case; this is the engine-side backup when it cannot run.)\n"
+    "    if (Date.now() - lastInputT > NO_INPUT_MS) { pauseGame('no-input'); return; }\n"
+    "    step(Math.min(dt, 0.05));\n",
+    'frame-no-input-gate',
+)
+sub(
+    "document.addEventListener('keydown', function (e) {\n"
+    "  if (handleKey(e.code)) e.preventDefault();\n"
+    "});\n",
+    "document.addEventListener('keydown', function (e) {\n"
+    "  lastInputT = Date.now();\n"
+    "  if (handleKey(e.code)) e.preventDefault();\n"
+    "});\n"
+    "// Any pointer tap counts as activity too (canvas taps go through onTap,\n"
+    "// but taps on the shell's buttons do not reach it).\n"
+    "document.addEventListener('pointerdown', function () { lastInputT = Date.now(); }, { passive: true });\n",
+    'no-input-listeners',
+)
+sub(
+    "    RESUME_GRACE_MS: RESUME_GRACE_MS,\n"
+    "    pauseGame: pauseGame,\n"
+    "    startLoop: startLoop,\n",
+    "    RESUME_GRACE_MS: RESUME_GRACE_MS,\n"
+    "    NO_INPUT_MS: NO_INPUT_MS,\n"
+    "    pauseGame: pauseGame,\n"
+    "    startLoop: startLoop,\n",
+    'expose-no-input-v008',
 )
 
 DST.write_text(HEADER + src, encoding='utf-8')

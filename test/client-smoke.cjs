@@ -104,7 +104,9 @@ async function main() {
   const bodyChildren = [];
   const docListeners = {};
   const winListeners = {};
-  let rafQueue = [];
+  let rafQueue = []; // pending rAF ids, in schedule order
+  let rafNextId = 0;
+  const rafById = new Map(); // id -> callback (v0.0.8: cancelAnimationFrame needs it)
   let resolveResult = null;
   const today = new Date().toISOString().slice(0, 10);
   const sandbox = {
@@ -147,8 +149,17 @@ async function main() {
     },
     addEventListener: (type, fn) => { (winListeners[type] = winListeners[type] || []).push(fn); },
     requestAnimationFrame: (cb) => {
-      rafQueue.push(cb);
-      return rafQueue.length;
+      const id = ++rafNextId;
+      rafById.set(id, cb);
+      rafQueue.push(id);
+      return id;
+    },
+    // v0.0.8: the engine stops its loop on pause (cancelAnimationFrame);
+    // the harness must provide it or togglePause throws a ReferenceError.
+    cancelAnimationFrame: (id) => {
+      rafById.delete(id);
+      const i = rafQueue.indexOf(id);
+      if (i >= 0) rafQueue.splice(i, 1);
     },
     parent: { postMessage() {} },
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
@@ -191,9 +202,13 @@ async function main() {
   function frames(n) {
     for (let i = 0; i < n; i++) {
       frameT += 16;
-      const cbs = rafQueue;
+      const ids = rafQueue;
       rafQueue = [];
-      for (const cb of cbs) cb(frameT);
+      for (const id of ids) {
+        const cb = rafById.get(id);
+        rafById.delete(id);
+        if (cb) cb(frameT);
+      }
     }
   }
   frames(5);
@@ -268,6 +283,7 @@ async function main() {
   // Simulate a remount: drop the old loops and re-evaluate the bundle
   // fresh with the snapshot still in storage — boot must restore it.
   rafQueue = [];
+  rafById.clear();
   moduleCache.clear();
   const gameModule2 = new vm.SourceTextModule(gameCode, { identifier: gameFile, context: sandbox });
   await gameModule2.link(linker);

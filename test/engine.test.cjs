@@ -55,7 +55,7 @@ const canvasStub = {
 };
 const store = {};
 const sandbox = {
-  console, Math, JSON, setTimeout, clearTimeout,
+  console, Math, JSON, Date, setTimeout, clearTimeout,
   document: {
     getElementById: () => canvasStub,
     addEventListener: (t, fn) => { (docListeners[t] = docListeners[t] || []).push(fn); },
@@ -501,6 +501,41 @@ check('one star seeded on the ring', G.starsOnRing.length === 1);
   O.togglePause();
   check('togglePause resumes and restarts the loop', G.mode === 'playing' && rafCallback !== null,
     `mode=${G.mode} raf=${rafCallback ? 'set' : 'null'}`);
+}
+
+// 30. v0.0.8 no-input watchdog (Grok scheme B, 2026-12-03): 8s without any
+// pointer/key activity while playing parks the run paused. The Worker
+// heartbeat in the shell is the fast net for the full-speed-background
+// case; this is the engine-side backup when the Worker cannot run.
+// Date.now is mocked in the engine's context so the test controls the clock.
+{
+  const realNow = sandbox.Date.now;
+  let fakeNow = realNow();
+  sandbox.Date.now = () => fakeNow;
+  try {
+    freshStart();
+    // (a) 9s of silence parks the run paused.
+    fakeNow += 9000;
+    let cb = rafCallback; rafCallback = null; cb(1000);
+    check('9s without input parks the run paused', G.mode === 'paused', G.mode);
+    check('no-input pause reason', O.getPauseReason() === 'no-input', O.getPauseReason());
+    // (b) A tap resets the clock: resume, 7s pass, tap, 7s more pass —
+    // only 7s since the tap, so the run stays live (without the reset it
+    // would be 14s since the resume and would pause).
+    O.onTap(); // resume (resets the clock)
+    fakeNow += 7000;
+    O.onTap(); // reverse + reset the clock
+    fakeNow += 7000;
+    cb = rafCallback; rafCallback = null; cb(1016);
+    check('a tap resets the no-input clock', G.mode === 'playing', G.mode);
+    // (c) 9s more silence pauses again.
+    fakeNow += 9000;
+    cb = rafCallback; rafCallback = null; cb(1032);
+    check('silence after the tap pauses again', G.mode === 'paused', G.mode);
+    check('no-input pause reason again', O.getPauseReason() === 'no-input', O.getPauseReason());
+  } finally {
+    sandbox.Date.now = realNow;
+  }
 }
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

@@ -5,9 +5,12 @@
  * settable title label, a game-over hook, the 2026-12-01 playtest fixes
  * (runId, resume input grace, banner/HUD brightness), the 2026-12-02
  * v0.0.5 tab-switch pause fix (pauseGame, blur/pagehide nets, frame-gap
- * guard), and the 2026-12-03 v0.0.7 loop-stop + watchdog fix (pause stops
+ * guard), the 2026-12-03 v0.0.7 loop-stop + watchdog fix (pause stops
  * the rAF loop, resume resets the clock, frame hard-gates on visibility /
- * gap / sustained slow frames) — see scripts/port-engine.py.
+ * gap / sustained slow frames), and the 2026-12-03 v0.0.8 no-input
+ * watchdog (8s without any pointer/key activity parks the run paused;
+ * the Worker heartbeat in the shell is the fast net for the
+ * full-speed-background case) — see scripts/port-engine.py.
  * Single file, zero external dependencies. All art + audio procedural.
  * Loaded as a classic script from game.html; exposes window.__ONE_ORBIT__.
  */
@@ -183,6 +186,7 @@ function reset() {
   if (dailySeed !== null) RNG = mulberry32(dailySeed);
   G.runId++;
   resumedAt = 0; // a new run has no resume to be graceful about
+  lastInputT = Date.now(); // a new run starts with the player present
   G.angle = -Math.PI / 2;
   G.dir = 1;
   G.angSpeed = 2.0;
@@ -217,6 +221,7 @@ function hitPlayer() {
 // ---- the ONE button: context-sensitive ----
 // title: start | playing: reverse orbit | paused: resume | over: restart
 function onTap() {
+  lastInputT = Date.now();
   ensureAudio();
   if (audioCtx && audioCtx.state === 'suspended') { try { audioCtx.resume(); } catch (e) {} }
   if (G.mode === 'title') { startGame(); return; }
@@ -233,7 +238,7 @@ function onTap() {
 }
 function togglePause() {
   if (G.mode === 'playing') pauseGame('manual');
-  else if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); startLoop(); }
+  else if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); lastInputT = Date.now(); startLoop(); }
 }
 // Pause only, never resumes: safe to call from every 'user is leaving'
 // signal (hide / blur / pagehide), from the frame watchdog, and from
@@ -241,7 +246,7 @@ function togglePause() {
 // nothing can advance while unseen) and draws once, so the player
 // returns to a visible PAUSED overlay ("Tap to resume") instead of
 // a stale frame. The reason is kept for debugging (getPauseReason).
-var pauseReason = ''; // visibility | large-dt | slow-frames | blur | pagehide | manual | signal
+var pauseReason = ''; // visibility | large-dt | slow-frames | blur | pagehide | manual | signal | no-input | worker-timeout
 function pauseGame(reason) {
   if (G.mode !== 'playing') return;
   G.mode = 'paused';
@@ -558,6 +563,12 @@ var FRAME_GAP_S = 0.12;
 var SLOW_FRAME_S = 0.05;
 var SLOW_FRAMES_MAX = 3;
 var slowFrames = 0;
+// v0.0.8 no-input watchdog (see group 12): 8s without any pointer/key
+// activity while playing means the player left, however the embed
+// reports visibility. Updated on every input (document level, so taps
+// on the shell's buttons count too) and on every start / resume.
+var NO_INPUT_MS = 8000;
+var lastInputT = 0; // Date.now() of the last pointer/key activity
 function startLoop() {
   // Reset the clock so the next frame uses the first-frame dt (0.016) —
   // this is what stops the ship jumping on resume.
@@ -588,6 +599,11 @@ function frame(t) {
     } else {
       slowFrames = 0;
     }
+    // Hard gate 4: no input for a while — the player left, even if the
+    // page still reports visible and rAF still runs at full speed.
+    // (The Worker heartbeat in the shell is the fast net for this
+    // case; this is the engine-side backup when it cannot run.)
+    if (Date.now() - lastInputT > NO_INPUT_MS) { pauseGame('no-input'); return; }
     step(Math.min(dt, 0.05));
   } else {
     // Title / game-over / paused: no run to advance, but keep the ambient
@@ -606,8 +622,12 @@ startLoop();
 canvas.addEventListener('pointerdown', function (e) { e.preventDefault(); onTap(); });
 canvas.addEventListener('touchstart', function (e) { e.preventDefault(); }, { passive: false });
 document.addEventListener('keydown', function (e) {
+  lastInputT = Date.now();
   if (handleKey(e.code)) e.preventDefault();
 });
+// Any pointer tap counts as activity too (canvas taps go through onTap,
+// but taps on the shell's buttons do not reach it).
+document.addEventListener('pointerdown', function () { lastInputT = Date.now(); }, { passive: true });
 // The player left the page: park the run paused. visibilitychange
 // alone is not enough — in an embedded webview the document may never
 // report hidden while the game keeps running, so blur and pagehide
@@ -630,6 +650,7 @@ if (typeof globalThis !== 'undefined') {
     setTitleLabel: setTitleLabel, setOnGameOver: setOnGameOver,
     getDailySeed: function () { return dailySeed; },
     RESUME_GRACE_MS: RESUME_GRACE_MS,
+    NO_INPUT_MS: NO_INPUT_MS,
     pauseGame: pauseGame,
     startLoop: startLoop,
     getPauseReason: function () { return pauseReason; },

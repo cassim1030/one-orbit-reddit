@@ -330,6 +330,28 @@ async function boot() {
     if (e.persisted && O.G.mode !== 'over') hideOverlay();
   });
 
+  // 5b. Worker heartbeat (v0.0.8). A Web Worker posts 'beat' every 200ms;
+  // its timer is throttled to ~1fps in a background tab / webview while
+  // the main-thread rAF can keep running at full speed, so a missing beat
+  // means the page is hidden — no visibility API needed. tick() below
+  // pauses the run when no beat arrives for 800ms. If the Worker cannot
+  // start (no Worker support, CSP, missing file), the game still works:
+  // workerOK stays false and the engine's own gates (incl. the no-input
+  // watchdog) are the fallback. Never auto-resumes: the player taps to
+  // continue, as with every other pause.
+  let workerLastBeat = 0;
+  let workerOK = false;
+  try {
+    const worker = new Worker('./heartbeat.worker.js');
+    worker.onmessage = () => { workerLastBeat = performance.now(); };
+    worker.onerror = () => { workerOK = false; };
+    worker.postMessage('start');
+    workerOK = true;
+    workerLastBeat = performance.now();
+  } catch (e) {
+    workerOK = false;
+  }
+
   // 6. Per-frame shell sync. Keep the chip visible only on the title /
   // game-over screens; while playing the result card must stay hidden (a
   // canvas-tap restart must not leave the previous run's card on screen);
@@ -338,6 +360,12 @@ async function boot() {
   let prevMode = O.G.mode;
   const pauseBtn = $('btn-pause');
   const tick = () => {
+    // Worker heartbeat timeout (v0.0.8): no beat for 800ms while playing
+    // means the page is hidden — park the run paused (pauseGame is
+    // idempotent; the paused branch below saves the snapshot).
+    if (workerOK && O.G.mode === 'playing' && performance.now() - workerLastBeat > 800) {
+      O.pauseGame('worker-timeout');
+    }
     const mode = O.G.mode;
     if (mode === 'playing') {
       hideOverlay();
