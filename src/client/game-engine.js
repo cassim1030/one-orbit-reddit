@@ -7,10 +7,11 @@
  * v0.0.5 tab-switch pause fix (pauseGame, blur/pagehide nets, frame-gap
  * guard), the 2026-12-03 v0.0.7 loop-stop + watchdog fix (pause stops
  * the rAF loop, resume resets the clock, frame hard-gates on visibility /
- * gap / sustained slow frames), and the 2026-12-03 v0.0.8 no-input
- * watchdog (8s without any pointer/key activity parks the run paused;
- * the Worker heartbeat in the shell is the fast net for the
- * full-speed-background case) — see scripts/port-engine.py.
+ * gap / sustained slow frames), the 2026-12-03 v0.0.8 no-input watchdog
+ * (8s without any pointer/key activity parks the run paused), and the
+ * 2026-12-03 v0.0.9 merged fix (4s no-input gate as the primary net,
+ * Worker heartbeat moved into frame() as a Blob-URL secondary, no step
+ * while paused, first frame dt = 0) — see scripts/port-engine.py.
  * Single file, zero external dependencies. All art + audio procedural.
  * Loaded as a classic script from game.html; exposes window.__ONE_ORBIT__.
  */
@@ -563,15 +564,46 @@ var FRAME_GAP_S = 0.12;
 var SLOW_FRAME_S = 0.05;
 var SLOW_FRAMES_MAX = 3;
 var slowFrames = 0;
-// v0.0.8 no-input watchdog (see group 12): 8s without any pointer/key
-// activity while playing means the player left, however the embed
-// reports visibility. Updated on every input (document level, so taps
-// on the shell's buttons count too) and on every start / resume.
-var NO_INPUT_MS = 8000;
+// v0.0.8 no-input watchdog (see group 12), tightened to 4s in v0.0.9
+// (see group 13): 4s without any pointer/key activity while playing
+// means the player left, however the embed reports visibility. Updated
+// on every input (document level, so taps on the shell's buttons count
+// too) and on every start / resume. 4s is the primary net now: the
+// v0.0.8 retest showed the 8s gate fires (30s test: 68 = 6 stars + 8s)
+// but 8s is too slow — the 5s test dies before it can fire.
+var NO_INPUT_MS = 4000;
 var lastInputT = 0; // Date.now() of the last pointer/key activity
+// v0.0.9 Worker heartbeat, moved into the engine (see group 13): the
+// shell tick() check is gone — two rAF loops meant pauseGame only ever
+// stopped one of them. The Worker is an inline Blob URL now: a file
+// URL can silently fail to load in the Devvit webview (new Worker()
+// does not throw; onerror only flips workerOK false, and the check
+// was then skipped forever — fail-open). A beat must arrive within
+// 500ms of start or the Worker is declared dead; either way the 4s
+// no-input gate above is the primary net, the heartbeat is secondary.
+var workerLastBeat = 0; // performance.now() of the last Worker beat
+var workerOK = false;
+var workerBeatSeen = false;
+function initWorker() {
+  var src = 'var t=null;self.onmessage=function(e){'
+    + 'if(e.data===\'start\'&&t===null)t=setInterval(function(){self.postMessage(\'beat\');},200);'
+    + 'if(e.data===\'stop\'&&t!==null){clearInterval(t);t=null;}};';
+  try {
+    var blob = new Blob([src], { type: 'application/javascript' });
+    var w = new Worker(URL.createObjectURL(blob));
+    w.onmessage = function () { workerBeatSeen = true; workerLastBeat = performance.now(); };
+    w.onerror = function () { workerOK = false; };
+    w.postMessage('start');
+    workerOK = true;
+    workerLastBeat = performance.now();
+    setTimeout(function () { if (!workerBeatSeen) workerOK = false; }, 500);
+  } catch (e) {
+    workerOK = false;
+  }
+}
 function startLoop() {
-  // Reset the clock so the next frame uses the first-frame dt (0.016) —
-  // this is what stops the ship jumping on resume.
+  // Reset the clock so the next frame uses the first-frame dt (0) —
+  // this is what stops the ship jumping on resume (v0.0.9, Grok).
   lastT = 0;
   slowFrames = 0;
   if (rafId !== null) return; // already running
@@ -583,12 +615,19 @@ function stopLoop() {
 }
 function frame(t) {
   rafId = null; // this callback fired; clear before deciding whether to re-schedule
+  // Hard gate 0 (v0.0.9): Worker heartbeat — no beat for 800ms while
+  // playing means the page is hidden. Secondary only: the 4s no-input
+  // gate below is the primary net, so a dead Worker can never leave
+  // the run unprotected (the v0.0.8 shell check was fail-open).
+  if (workerOK && G.mode === 'playing' && performance.now() - workerLastBeat > 800) { pauseGame('worker-timeout'); return; }
   // Hard gate 1: the page is not visible — park the run paused, do not schedule.
   var pageHidden = document.hidden ||
     (typeof document.visibilityState !== 'undefined' && document.visibilityState !== 'visible');
   if (pageHidden) { pauseGame('visibility'); return; }
   if (G.mode === 'playing') {
-    var dt = lastT ? (t - lastT) / 1000 : 0.016;
+    // First frame after a (re)start uses dt = 0 (lastT was reset by
+    // startLoop): the ship cannot jump on resume (v0.0.9, Grok).
+    var dt = lastT ? (t - lastT) / 1000 : 0;
     lastT = t;
     // Hard gate 2: a single frame gap too big — park the run paused at once.
     if (dt > FRAME_GAP_S) { pauseGame('large-dt'); return; }
@@ -605,9 +644,10 @@ function frame(t) {
     // case; this is the engine-side backup when it cannot run.)
     if (Date.now() - lastInputT > NO_INPUT_MS) { pauseGame('no-input'); return; }
     step(Math.min(dt, 0.05));
-  } else {
-    // Title / game-over / paused: no run to advance, but keep the ambient
+  } else if (G.mode !== 'paused') {
+    // Title / game-over: no run to advance, but keep the ambient
     // animation (particles, twinkling stars) moving and the clock fresh.
+    // Paused: step nothing — the run is frozen (v0.0.9).
     step(0.016);
     lastT = t;
   }
@@ -616,6 +656,7 @@ function frame(t) {
   // animation, and the loop only ever stops while paused.
   if (G.mode !== 'paused') rafId = requestAnimationFrame(frame);
 }
+initWorker(); // v0.0.9: Blob-URL heartbeat, liveness-checked (see group 13)
 startLoop();
 
 // ---- input ----
@@ -653,6 +694,8 @@ if (typeof globalThis !== 'undefined') {
     NO_INPUT_MS: NO_INPUT_MS,
     pauseGame: pauseGame,
     startLoop: startLoop,
+    initWorker: initWorker,
+    workerOK: function () { return workerOK; },
     getPauseReason: function () { return pauseReason; },
     constants: { W: W, H: H, ORBIT_R: ORBIT_R, ORB_R: ORB_R }
   };

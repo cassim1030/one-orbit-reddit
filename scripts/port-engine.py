@@ -64,6 +64,26 @@ The game logic is copied VERBATIM except for these surgical changes:
        the gap and the drift are both ~0, so they only catch the throttled
        case v0.0.7 already covers), and the Blocks useInterval heartbeat
        (this is a Devvit Web app, not Blocks — there is no Blocks host).
+  10. v0.0.9 (2026-12-03, after Grok + Claude round 3 on the v0.0.8
+     retest, merged plan — no more asking Hsiao, just build it):
+     the retest proved the Worker heartbeat never fired (either it never
+     started in the Devvit webview, or it kept beating at full speed in
+     02's cloud browser — the two advisors disagree on which, but agree
+     the heartbeat is unreliable there and cannot be the main net), and
+     the 8s no-input watchdog DID fire (30s test: 68 = 6 stars + 8s) but
+     8s is too slow — the 5s test dies before it can fire.
+     - No-input timeout is the primary net now, tightened to 4s for
+       verification (a real player taps every second or two).
+     - The heartbeat check moves into frame() and the shell tick()
+       heartbeat goes away: two rAF loops meant pauseGame only ever
+       stopped one of them. The Worker becomes an inline Blob URL with
+       a 500ms liveness check (a file URL can silently fail to load:
+       new Worker() does not throw, onerror only flips workerOK false,
+       and the check was then skipped forever — fail-open).
+     - frame() no longer steps while paused (title / game-over keep
+       their ambient step); first frame after a (re)start uses dt = 0.
+     - NOT changed: hasFocus() (same reason as before), wall-clock /
+       drift detection (same reason as before).
 
 Re-run: python3 scripts/port-engine.py
 Source (read-only, never modified): ../slapjam-3-game/index.html
@@ -92,10 +112,11 @@ HEADER = """/* ONE ORBIT — game engine (Reddit Devvit Web port).
  * v0.0.5 tab-switch pause fix (pauseGame, blur/pagehide nets, frame-gap
  * guard), the 2026-12-03 v0.0.7 loop-stop + watchdog fix (pause stops
  * the rAF loop, resume resets the clock, frame hard-gates on visibility /
- * gap / sustained slow frames), and the 2026-12-03 v0.0.8 no-input
- * watchdog (8s without any pointer/key activity parks the run paused;
- * the Worker heartbeat in the shell is the fast net for the
- * full-speed-background case) — see scripts/port-engine.py.
+ * gap / sustained slow frames), the 2026-12-03 v0.0.8 no-input watchdog
+ * (8s without any pointer/key activity parks the run paused), and the
+ * 2026-12-03 v0.0.9 merged fix (4s no-input gate as the primary net,
+ * Worker heartbeat moved into frame() as a Blob-URL secondary, no step
+ * while paused, first frame dt = 0) — see scripts/port-engine.py.
  * Single file, zero external dependencies. All art + audio procedural.
  * Loaded as a classic script from game.html; exposes window.__ONE_ORBIT__.
  */
@@ -576,6 +597,129 @@ sub(
     "    pauseGame: pauseGame,\n"
     "    startLoop: startLoop,\n",
     'expose-no-input-v008',
+)
+
+# 13. v0.0.9 merged fix (2026-12-03, after Grok + Claude round 3):
+# the v0.0.8 retest proved the Worker heartbeat never fired and the 8s
+# no-input watchdog fired but too late (30s test: 68 = 6 stars + 8s).
+# Grok and Claude disagree on WHY the heartbeat failed (Grok: the Worker
+# kept beating at full speed in 02's cloud browser, so >800ms never held;
+# Claude: it never started in the Devvit webview at all) but agree it is
+# unreliable there and cannot be the main net. Both agree on the fix:
+# make the no-input timeout the hardest gate and shorten it, merge the
+# heartbeat check into frame(), and kill the shell tick() heartbeat.
+# The 4s gate is the primary net now; the Worker is a Blob-URL secondary
+# with a 500ms liveness check. No step while paused; first frame dt = 0.
+sub(
+    "// v0.0.8 no-input watchdog (see group 12): 8s without any pointer/key\n"
+    "// activity while playing means the player left, however the embed\n"
+    "// reports visibility. Updated on every input (document level, so taps\n"
+    "// on the shell's buttons count too) and on every start / resume.\n"
+    "var NO_INPUT_MS = 8000;\n"
+    "var lastInputT = 0; // Date.now() of the last pointer/key activity\n",
+    "// v0.0.8 no-input watchdog (see group 12), tightened to 4s in v0.0.9\n"
+    "// (see group 13): 4s without any pointer/key activity while playing\n"
+    "// means the player left, however the embed reports visibility. Updated\n"
+    "// on every input (document level, so taps on the shell's buttons count\n"
+    "// too) and on every start / resume. 4s is the primary net now: the\n"
+    "// v0.0.8 retest showed the 8s gate fires (30s test: 68 = 6 stars + 8s)\n"
+    "// but 8s is too slow — the 5s test dies before it can fire.\n"
+    "var NO_INPUT_MS = 4000;\n"
+    "var lastInputT = 0; // Date.now() of the last pointer/key activity\n"
+    "// v0.0.9 Worker heartbeat, moved into the engine (see group 13): the\n"
+    "// shell tick() check is gone — two rAF loops meant pauseGame only ever\n"
+    "// stopped one of them. The Worker is an inline Blob URL now: a file\n"
+    "// URL can silently fail to load in the Devvit webview (new Worker()\n"
+    "// does not throw; onerror only flips workerOK false, and the check\n"
+    "// was then skipped forever — fail-open). A beat must arrive within\n"
+    "// 500ms of start or the Worker is declared dead; either way the 4s\n"
+    "// no-input gate above is the primary net, the heartbeat is secondary.\n"
+    "var workerLastBeat = 0; // performance.now() of the last Worker beat\n"
+    "var workerOK = false;\n"
+    "var workerBeatSeen = false;\n"
+    "function initWorker() {\n"
+    "  var src = 'var t=null;self.onmessage=function(e){'\n"
+    "    + 'if(e.data===\\'start\\'&&t===null)t=setInterval(function(){self.postMessage(\\'beat\\');},200);'\n"
+    "    + 'if(e.data===\\'stop\\'&&t!==null){clearInterval(t);t=null;}};';\n"
+    "  try {\n"
+    "    var blob = new Blob([src], { type: 'application/javascript' });\n"
+    "    var w = new Worker(URL.createObjectURL(blob));\n"
+    "    w.onmessage = function () { workerBeatSeen = true; workerLastBeat = performance.now(); };\n"
+    "    w.onerror = function () { workerOK = false; };\n"
+    "    w.postMessage('start');\n"
+    "    workerOK = true;\n"
+    "    workerLastBeat = performance.now();\n"
+    "    setTimeout(function () { if (!workerBeatSeen) workerOK = false; }, 500);\n"
+    "  } catch (e) {\n"
+    "    workerOK = false;\n"
+    "  }\n"
+    "}\n",
+    'no-input-4s-worker',
+)
+sub(
+    "function frame(t) {\n"
+    "  rafId = null; // this callback fired; clear before deciding whether to re-schedule\n",
+    "function frame(t) {\n"
+    "  rafId = null; // this callback fired; clear before deciding whether to re-schedule\n"
+    "  // Hard gate 0 (v0.0.9): Worker heartbeat — no beat for 800ms while\n"
+    "  // playing means the page is hidden. Secondary only: the 4s no-input\n"
+    "  // gate below is the primary net, so a dead Worker can never leave\n"
+    "  // the run unprotected (the v0.0.8 shell check was fail-open).\n"
+    "  if (workerOK && G.mode === 'playing' && performance.now() - workerLastBeat > 800) { pauseGame('worker-timeout'); return; }\n",
+    'frame-heartbeat-gate',
+)
+sub(
+    "  // Reset the clock so the next frame uses the first-frame dt (0.016) —\n"
+    "  // this is what stops the ship jumping on resume.\n",
+    "  // Reset the clock so the next frame uses the first-frame dt (0) —\n"
+    "  // this is what stops the ship jumping on resume (v0.0.9, Grok).\n",
+    'startloop-dt0-comment',
+)
+sub(
+    "    var dt = lastT ? (t - lastT) / 1000 : 0.016;\n",
+    "    // First frame after a (re)start uses dt = 0 (lastT was reset by\n"
+    "    // startLoop): the ship cannot jump on resume (v0.0.9, Grok).\n"
+    "    var dt = lastT ? (t - lastT) / 1000 : 0;\n",
+    'frame-first-dt-0',
+)
+sub(
+    "  } else {\n"
+    "    // Title / game-over / paused: no run to advance, but keep the ambient\n"
+    "    // animation (particles, twinkling stars) moving and the clock fresh.\n"
+    "    step(0.016);\n"
+    "    lastT = t;\n"
+    "  }\n",
+    "  } else if (G.mode !== 'paused') {\n"
+    "    // Title / game-over: no run to advance, but keep the ambient\n"
+    "    // animation (particles, twinkling stars) moving and the clock fresh.\n"
+    "    // Paused: step nothing — the run is frozen (v0.0.9).\n"
+    "    step(0.016);\n"
+    "    lastT = t;\n"
+    "  }\n",
+    'frame-no-paused-step',
+)
+sub(
+    "startLoop();\n"
+    "\n"
+    "// ---- input ----\n",
+    "initWorker(); // v0.0.9: Blob-URL heartbeat, liveness-checked (see group 13)\n"
+    "startLoop();\n"
+    "\n"
+    "// ---- input ----\n",
+    'initworker-boot',
+)
+sub(
+    "    RESUME_GRACE_MS: RESUME_GRACE_MS,\n"
+    "    NO_INPUT_MS: NO_INPUT_MS,\n"
+    "    pauseGame: pauseGame,\n"
+    "    startLoop: startLoop,\n",
+    "    RESUME_GRACE_MS: RESUME_GRACE_MS,\n"
+    "    NO_INPUT_MS: NO_INPUT_MS,\n"
+    "    pauseGame: pauseGame,\n"
+    "    startLoop: startLoop,\n"
+    "    initWorker: initWorker,\n"
+    "    workerOK: function () { return workerOK; },\n",
+    'expose-worker-v009',
 )
 
 DST.write_text(HEADER + src, encoding='utf-8')

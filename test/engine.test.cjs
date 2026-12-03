@@ -503,10 +503,10 @@ check('one star seeded on the ring', G.starsOnRing.length === 1);
     `mode=${G.mode} raf=${rafCallback ? 'set' : 'null'}`);
 }
 
-// 30. v0.0.8 no-input watchdog (Grok scheme B, 2026-12-03): 8s without any
-// pointer/key activity while playing parks the run paused. The Worker
-// heartbeat in the shell is the fast net for the full-speed-background
-// case; this is the engine-side backup when the Worker cannot run.
+// 30. v0.0.8 no-input watchdog (Grok scheme B, 2026-12-03), tightened to
+// 4s in v0.0.9: 4s without any pointer/key activity while playing parks
+// the run paused. The Worker heartbeat is a secondary net now (Blob URL,
+// checked inside frame()); the 4s gate is the primary net.
 // Date.now is mocked in the engine's context so the test controls the clock.
 {
   const realNow = sandbox.Date.now;
@@ -514,22 +514,22 @@ check('one star seeded on the ring', G.starsOnRing.length === 1);
   sandbox.Date.now = () => fakeNow;
   try {
     freshStart();
-    // (a) 9s of silence parks the run paused.
-    fakeNow += 9000;
+    // (a) 5s of silence parks the run paused.
+    fakeNow += 5000;
     let cb = rafCallback; rafCallback = null; cb(1000);
-    check('9s without input parks the run paused', G.mode === 'paused', G.mode);
+    check('5s without input parks the run paused', G.mode === 'paused', G.mode);
     check('no-input pause reason', O.getPauseReason() === 'no-input', O.getPauseReason());
-    // (b) A tap resets the clock: resume, 7s pass, tap, 7s more pass —
-    // only 7s since the tap, so the run stays live (without the reset it
-    // would be 14s since the resume and would pause).
+    // (b) A tap resets the clock: resume, 3s pass, tap, 3s more pass —
+    // only 3s since the tap, so the run stays live (without the reset it
+    // would be 6s since the resume and would pause).
     O.onTap(); // resume (resets the clock)
-    fakeNow += 7000;
+    fakeNow += 3000;
     O.onTap(); // reverse + reset the clock
-    fakeNow += 7000;
+    fakeNow += 3000;
     cb = rafCallback; rafCallback = null; cb(1016);
     check('a tap resets the no-input clock', G.mode === 'playing', G.mode);
-    // (c) 9s more silence pauses again.
-    fakeNow += 9000;
+    // (c) 5s more silence pauses again.
+    fakeNow += 5000;
     cb = rafCallback; rafCallback = null; cb(1032);
     check('silence after the tap pauses again', G.mode === 'paused', G.mode);
     check('no-input pause reason again', O.getPauseReason() === 'no-input', O.getPauseReason());
