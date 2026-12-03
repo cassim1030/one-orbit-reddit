@@ -151,7 +151,9 @@ let loggedIn = false;
 let board = [];
 
 function renderChip() {
-  chip.textContent = `📅 ${prettyDate(date)}  ·  🔥 ${streak}  ·  BEST ${best}`;
+  // Short date (no year) so the chip fits narrow screens without the
+  // right-hand buttons covering it (v0.0.7: "BES…" truncation on 02's retest).
+  chip.textContent = `📅 ${prettyDate(date).replace(/, \d{4}$/, '')}  ·  🔥 ${streak}  ·  BEST ${best}`;
 }
 
 function renderBoard(el, rows) {

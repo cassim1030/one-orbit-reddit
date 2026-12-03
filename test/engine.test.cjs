@@ -30,6 +30,12 @@ function makeCtx() {
 const ctx = makeCtx();
 ctx.texts = [];
 let rafCallback = null;
+let rafNextId = 0;
+let rafLastId = 0;
+// The rAF stub returns ids (like a real browser) so cancelAnimationFrame
+// can clear the pending callback — the v0.0.7 loop stops on pause.
+function rafStub(cb) { rafCallback = cb; rafLastId = ++rafNextId; return rafLastId; }
+function cancelRafStub(id) { if (id === rafLastId) rafCallback = null; }
 function runFrames(n) {
   // Drive the engine's own rAF loop manually (16ms frames).
   for (let i = 0; i < n; i++) {
@@ -54,11 +60,13 @@ const sandbox = {
     getElementById: () => canvasStub,
     addEventListener: (t, fn) => { (docListeners[t] = docListeners[t] || []).push(fn); },
     createElement: () => ({ getContext: () => ctx }),
-    hidden: false
+    hidden: false,
+    visibilityState: 'visible'
   },
   window: {
     addEventListener: (t, fn) => { (winListeners[t] = winListeners[t] || []).push(fn); },
-    requestAnimationFrame(cb) { rafCallback = cb; },
+    requestAnimationFrame: rafStub,
+    cancelAnimationFrame: cancelRafStub,
     innerWidth: 720, innerHeight: 1280, devicePixelRatio: 1
   },
   localStorage: {
@@ -67,7 +75,8 @@ const sandbox = {
     removeItem: k => { delete store[k]; }
   },
   navigator: {},
-  requestAnimationFrame(cb) { rafCallback = cb; }
+  requestAnimationFrame: rafStub,
+  cancelAnimationFrame: cancelRafStub
 };
 sandbox.window.localStorage = sandbox.localStorage;
 sandbox.globalThis = sandbox;
@@ -430,6 +439,68 @@ check('one star seeded on the ring', G.starsOnRing.length === 1);
     `angle ${a1} -> ${G.angle}, time ${t1} -> ${G.time}`);
   O.onTap();
   check('tap resumes after a gap pause', G.mode === 'playing', G.mode);
+}
+
+// 29. v0.0.7 loop-stop + watchdog (Grok + Claude consultation, 2026-12-03):
+// pausing stops the rAF loop, the watchdog catches sustained slow frames,
+// and resuming resets the clock so the ship cannot jump.
+{
+  freshStart();
+  stepN(0.5);
+  // (a) Pausing stops the loop: no pending rAF callback after pauseGame.
+  O.pauseGame();
+  check('pause stops the rAF loop', rafCallback === null);
+  check('pause records a reason', O.getPauseReason() === 'signal', O.getPauseReason());
+  // (b) Resuming restarts the loop.
+  O.onTap();
+  check('resume restarts the rAF loop', rafCallback !== null);
+  check('resume after loop stop works', G.mode === 'playing', G.mode);
+  // (c) Sustained slow frames (3 x 60ms) park the run paused. Drive the
+  // frames manually with explicit timestamps (lastT was reset to 0 by the
+  // resume, so the first frame uses the first-frame dt).
+  let cb = rafCallback; rafCallback = null; cb(1000); // dt=0.016, lastT=1000
+  const t2 = G.time;
+  cb = rafCallback; rafCallback = null; cb(1060); // dt=0.06 -> slow 1
+  check('one slow frame does not pause yet', G.mode === 'playing', G.mode);
+  cb = rafCallback; rafCallback = null; cb(1120); // dt=0.06 -> slow 2
+  check('two slow frames do not pause yet', G.mode === 'playing', G.mode);
+  cb = rafCallback; rafCallback = null; cb(1180); // dt=0.06 -> slow 3 -> pause
+  check('three slow frames park the run paused', G.mode === 'paused', G.mode);
+  check('slow-frame pause reason', O.getPauseReason() === 'slow-frames', O.getPauseReason());
+  check('slow frames barely advance the clock', G.time - t2 <= 0.11, `time advanced ${G.time - t2}`);
+  // (d) Resuming after a watchdog pause resets the clock: a frame with a
+  // far-future timestamp must not jump the ship or re-pause it.
+  O.onTap();
+  const t3 = G.time;
+  cb = rafCallback; rafCallback = null;
+  cb(100000); // 100s later — must use the first-frame dt, not the gap
+  check('resume resets the clock (no jump, no re-pause)',
+    G.mode === 'playing' && G.time - t3 < 0.05, `mode=${G.mode} time advanced ${G.time - t3}`);
+  // (e) A hidden page parks the run from inside frame() (not just the event).
+  sandbox.document.visibilityState = 'hidden';
+  cb = rafCallback; rafCallback = null;
+  cb(100016);
+  check('hidden page in frame() parks the run paused', G.mode === 'paused', G.mode);
+  check('hidden pause reason', O.getPauseReason() === 'visibility', O.getPauseReason());
+  sandbox.document.visibilityState = 'visible';
+  O.onTap();
+  check('resume after visibility pause works', G.mode === 'playing', G.mode);
+  // (f) A single gap over 0.12s (not just 0.25s) parks the run.
+  cb = rafCallback; rafCallback = null; cb(2000); // dt=0.016, lastT=2000
+  const t4 = G.time;
+  cb = rafCallback; rafCallback = null; cb(2200); // dt=0.2 > 0.12 -> pause
+  check('0.2s gap parks the run paused', G.mode === 'paused', G.mode);
+  check('0.2s gap reason', O.getPauseReason() === 'large-dt', O.getPauseReason());
+  check('0.2s gap does not move the ship', G.time === t4, `time ${t4} -> ${G.time}`);
+  // (g) togglePause pauses via pauseGame (loop stops) and resumes cleanly.
+  O.onTap(); // resume
+  O.togglePause();
+  check('togglePause pauses and stops the loop', G.mode === 'paused' && rafCallback === null,
+    `mode=${G.mode} raf=${rafCallback ? 'set' : 'null'}`);
+  check('togglePause pause reason', O.getPauseReason() === 'manual', O.getPauseReason());
+  O.togglePause();
+  check('togglePause resumes and restarts the loop', G.mode === 'playing' && rafCallback !== null,
+    `mode=${G.mode} raf=${rafCallback ? 'set' : 'null'}`);
 }
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

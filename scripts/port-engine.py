@@ -31,6 +31,21 @@ The game logic is copied VERBATIM except for these surgical changes:
        paused: throttled background frames used to creep the run forward
        0.05s at a time (step()'s clamp) until it died unseen, and the
        ship looked like it jumped half a circle on return.
+  8. v0.0.7 (2026-12-03, C after Grok + Claude consultation): the run must
+     freeze the moment the player leaves, however the embed throttles rAF.
+     Grok (scheme 1) + Claude (schemes 1+2) agree on the core:
+     - pauseGame(reason) stops the rAF loop entirely (cancelAnimationFrame),
+       records why it paused, and draws once so the player returns to a
+       visible PAUSED overlay. Resume (onTap / togglePause / startGame)
+       restarts the loop and resets the clock (lastT = 0) so the ship
+       cannot jump on return.
+     - frame() hard gates: page not visible -> pause; single gap > 0.12s
+       -> pause; 3 consecutive frames with dt > 0.05s (throttled rAF) ->
+       pause. The loop only re-schedules while not paused.
+     - Devvit heartbeat (Claude's idea) dropped: Grok confirmed Devvit has
+       no webview-visibility lifecycle event (onUnmount is deprecated) and
+       the host interval would be throttled the same way. Wall-clock
+       driver deferred (both: a refactor for later).
 
 Re-run: python3 scripts/port-engine.py
 Source (read-only, never modified): ../slapjam-3-game/index.html
@@ -55,9 +70,11 @@ HEADER = """/* ONE ORBIT — game engine (Reddit Devvit Web port).
  * Ported verbatim from the Slapjam #3 entry (../../slapjam-3-game/index.html),
  * which stays frozen. The changes are the daily-seed RNG plumbing, a
  * settable title label, a game-over hook, the 2026-12-01 playtest fixes
- * (runId, resume input grace, banner/HUD brightness) and the 2026-12-02
+ * (runId, resume input grace, banner/HUD brightness), the 2026-12-02
  * v0.0.5 tab-switch pause fix (pauseGame, blur/pagehide nets, frame-gap
- * guard) — see scripts/port-engine.py.
+ * guard), and the 2026-12-03 v0.0.7 loop-stop + watchdog fix (pause stops
+ * the rAF loop, resume resets the clock, frame hard-gates on visibility /
+ * gap / sustained slow frames) — see scripts/port-engine.py.
  * Single file, zero external dependencies. All art + audio procedural.
  * Loaded as a classic script from game.html; exposes window.__ONE_ORBIT__.
  */
@@ -283,6 +300,152 @@ sub(
     "    RESUME_GRACE_MS: RESUME_GRACE_MS,\n"
     "    pauseGame: pauseGame,\n",
     'expose-pause',
+)
+
+# 11. v0.0.7 loop-stop + watchdog (2026-12-03, C after Grok + Claude
+#     consultation — see the docstring item 8 for the reasoning).
+sub(
+    "// Pause only, never resumes: safe to call from every 'user is leaving'\n"
+    "// signal (hide / blur / pagehide) and from the shell, even twice.\n"
+    "function pauseGame() {\n"
+    "  if (G.mode === 'playing') G.mode = 'paused';\n"
+    "}\n",
+    "// Pause only, never resumes: safe to call from every 'user is leaving'\n"
+    "// signal (hide / blur / pagehide), from the frame watchdog, and from\n"
+    "// the shell, even twice. Pausing stops the rAF loop entirely (so\n"
+    "// nothing can advance while unseen) and draws once, so the player\n"
+    "// returns to a visible PAUSED overlay (\"Tap to resume\") instead of\n"
+    "// a stale frame. The reason is kept for debugging (getPauseReason).\n"
+    "var pauseReason = ''; // visibility | large-dt | slow-frames | blur | pagehide | manual | signal\n"
+    "function pauseGame(reason) {\n"
+    "  if (G.mode !== 'playing') return;\n"
+    "  G.mode = 'paused';\n"
+    "  pauseReason = reason || 'signal';\n"
+    "  stopLoop();\n"
+    "  draw();\n"
+    "}\n",
+    'pause-game-v007',
+)
+sub(
+    "  if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); return; }\n",
+    "  if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); startLoop(); return; }\n",
+    'ontap-resume-restart',
+)
+sub(
+    "function togglePause() {\n"
+    "  if (G.mode === 'playing') G.mode = 'paused';\n"
+    "  else if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); }\n"
+    "}\n",
+    "function togglePause() {\n"
+    "  if (G.mode === 'playing') pauseGame('manual');\n"
+    "  else if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); startLoop(); }\n"
+    "}\n",
+    'toggle-pause-v007',
+)
+sub(
+    "function startGame() { ensureAudio(); reset(); sfx('start'); }\n",
+    "function startGame() { ensureAudio(); reset(); sfx('start'); startLoop(); }\n",
+    'startgame-restart-loop',
+)
+sub(
+    "var lastT = 0;\n"
+    "// A frame gap over this long means the loop was suspended (hidden tab,\n"
+    "// throttled rAF, device sleep) — see the guard in frame() below.\n"
+    "var FRAME_GAP_S = 0.25;\n"
+    "function frame(t) {\n"
+    "  var dt = lastT ? (t - lastT) / 1000 : 0.016;\n"
+    "  lastT = t;\n"
+    "  if (dt > FRAME_GAP_S) {\n"
+    "    // Drop this frame so the run cannot advance while unseen, and park\n"
+    "    // the run paused so the player returns to a frozen game, not a\n"
+    "    // game-over screen. step() already clamps one dt to 0.05s, but\n"
+    "    // throttled background frames would still creep the run forward\n"
+    "    // 0.05s at a time — that creep is what killed runs on tab switches.\n"
+    "    pauseGame();\n"
+    "    dt = 0;\n"
+    "  }\n"
+    "  step(dt);\n"
+    "  draw();\n"
+    "  requestAnimationFrame(frame);\n"
+    "}\n"
+    "if (typeof requestAnimationFrame === 'function') requestAnimationFrame(frame);\n",
+    "var lastT = 0;\n"
+    "var rafId = null; // id of the pending rAF callback; null when the loop is stopped\n"
+    "// A single frame gap over this long means the loop was suspended (hidden\n"
+    "// tab, throttled rAF, device sleep) — park the run paused at once.\n"
+    "var FRAME_GAP_S = 0.12;\n"
+    "// A frame over this long counts as throttled; this many in a row parks the\n"
+    "// run paused. Background rAF runs ~10fps (dt ~0.1s), which slips past the\n"
+    "// single-gap guard, so the sustained-slow check is what catches it.\n"
+    "var SLOW_FRAME_S = 0.05;\n"
+    "var SLOW_FRAMES_MAX = 3;\n"
+    "var slowFrames = 0;\n"
+    "function startLoop() {\n"
+    "  // Reset the clock so the next frame uses the first-frame dt (0.016) —\n"
+    "  // this is what stops the ship jumping on resume.\n"
+    "  lastT = 0;\n"
+    "  slowFrames = 0;\n"
+    "  if (rafId !== null) return; // already running\n"
+    "  if (typeof requestAnimationFrame !== 'function') return;\n"
+    "  rafId = requestAnimationFrame(frame);\n"
+    "}\n"
+    "function stopLoop() {\n"
+    "  if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }\n"
+    "}\n"
+    "function frame(t) {\n"
+    "  rafId = null; // this callback fired; clear before deciding whether to re-schedule\n"
+    "  // Hard gate 1: the page is not visible — park the run paused, do not schedule.\n"
+    "  var pageHidden = document.hidden ||\n"
+    "    (typeof document.visibilityState !== 'undefined' && document.visibilityState !== 'visible');\n"
+    "  if (pageHidden) { pauseGame('visibility'); return; }\n"
+    "  if (G.mode === 'playing') {\n"
+    "    var dt = lastT ? (t - lastT) / 1000 : 0.016;\n"
+    "    lastT = t;\n"
+    "    // Hard gate 2: a single frame gap too big — park the run paused at once.\n"
+    "    if (dt > FRAME_GAP_S) { pauseGame('large-dt'); return; }\n"
+    "    // Hard gate 3: sustained slow frames (throttled rAF) — park the run paused.\n"
+    "    if (dt > SLOW_FRAME_S) {\n"
+    "      slowFrames++;\n"
+    "      if (slowFrames >= SLOW_FRAMES_MAX) { pauseGame('slow-frames'); return; }\n"
+    "    } else {\n"
+    "      slowFrames = 0;\n"
+    "    }\n"
+    "    step(Math.min(dt, 0.05));\n"
+    "  } else {\n"
+    "    // Title / game-over / paused: no run to advance, but keep the ambient\n"
+    "    // animation (particles, twinkling stars) moving and the clock fresh.\n"
+    "    step(0.016);\n"
+    "    lastT = t;\n"
+    "  }\n"
+    "  draw();\n"
+    "  // Keep the loop alive unless paused; title / game-over keep their ambient\n"
+    "  // animation, and the loop only ever stops while paused.\n"
+    "  if (G.mode !== 'paused') rafId = requestAnimationFrame(frame);\n"
+    "}\n"
+    "startLoop();\n",
+    'frame-loop-v007',
+)
+sub(
+    "document.addEventListener('visibilitychange', function () {\n"
+    "  if (document.hidden) pauseGame();\n"
+    "});\n"
+    "window.addEventListener('blur', function () { pauseGame(); });\n"
+    "window.addEventListener('pagehide', function () { pauseGame(); });\n",
+    "document.addEventListener('visibilitychange', function () {\n"
+    "  if (document.hidden) pauseGame('visibility');\n"
+    "});\n"
+    "window.addEventListener('blur', function () { pauseGame('blur'); });\n"
+    "window.addEventListener('pagehide', function () { pauseGame('pagehide'); });\n",
+    'pause-signals-reasons',
+)
+sub(
+    "    RESUME_GRACE_MS: RESUME_GRACE_MS,\n"
+    "    pauseGame: pauseGame,\n",
+    "    RESUME_GRACE_MS: RESUME_GRACE_MS,\n"
+    "    pauseGame: pauseGame,\n"
+    "    startLoop: startLoop,\n"
+    "    getPauseReason: function () { return pauseReason; },\n",
+    'expose-loop-v007',
 )
 
 DST.write_text(HEADER + src, encoding='utf-8')

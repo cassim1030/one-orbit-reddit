@@ -3,9 +3,11 @@
  * Ported verbatim from the Slapjam #3 entry (../../slapjam-3-game/index.html),
  * which stays frozen. The changes are the daily-seed RNG plumbing, a
  * settable title label, a game-over hook, the 2026-12-01 playtest fixes
- * (runId, resume input grace, banner/HUD brightness) and the 2026-12-02
+ * (runId, resume input grace, banner/HUD brightness), the 2026-12-02
  * v0.0.5 tab-switch pause fix (pauseGame, blur/pagehide nets, frame-gap
- * guard) — see scripts/port-engine.py.
+ * guard), and the 2026-12-03 v0.0.7 loop-stop + watchdog fix (pause stops
+ * the rAF loop, resume resets the clock, frame hard-gates on visibility /
+ * gap / sustained slow frames) — see scripts/port-engine.py.
  * Single file, zero external dependencies. All art + audio procedural.
  * Loaded as a classic script from game.html; exposes window.__ONE_ORBIT__.
  */
@@ -193,7 +195,7 @@ function reset() {
   G.shake = 0; G.flash = 0;
   spawnStar();
 }
-function startGame() { ensureAudio(); reset(); sfx('start'); }
+function startGame() { ensureAudio(); reset(); sfx('start'); startLoop(); }
 function gameOver() {
   G.mode = 'over';
   G.overAt = Date.now();
@@ -222,7 +224,7 @@ function onTap() {
     if (Date.now() - G.overAt < 700) return; // avoid accidental instant restart
     startGame(); return;
   }
-  if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); return; }
+  if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); startLoop(); return; }
   // playing: reverse direction — the whole game (but not within the grace
   // window after a resume: the resume tap itself must not reverse)
   if (Date.now() - resumedAt < RESUME_GRACE_MS) return;
@@ -230,13 +232,22 @@ function onTap() {
   sfx('reverse');
 }
 function togglePause() {
-  if (G.mode === 'playing') G.mode = 'paused';
-  else if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); }
+  if (G.mode === 'playing') pauseGame('manual');
+  else if (G.mode === 'paused') { G.mode = 'playing'; resumedAt = Date.now(); startLoop(); }
 }
 // Pause only, never resumes: safe to call from every 'user is leaving'
-// signal (hide / blur / pagehide) and from the shell, even twice.
-function pauseGame() {
-  if (G.mode === 'playing') G.mode = 'paused';
+// signal (hide / blur / pagehide), from the frame watchdog, and from
+// the shell, even twice. Pausing stops the rAF loop entirely (so
+// nothing can advance while unseen) and draws once, so the player
+// returns to a visible PAUSED overlay ("Tap to resume") instead of
+// a stale frame. The reason is kept for debugging (getPauseReason).
+var pauseReason = ''; // visibility | large-dt | slow-frames | blur | pagehide | manual | signal
+function pauseGame(reason) {
+  if (G.mode !== 'playing') return;
+  G.mode = 'paused';
+  pauseReason = reason || 'signal';
+  stopLoop();
+  draw();
 }
 function toggleMute() {
   muted = !muted;
@@ -537,26 +548,59 @@ function draw() {
 
 // ---- main loop ----
 var lastT = 0;
-// A frame gap over this long means the loop was suspended (hidden tab,
-// throttled rAF, device sleep) — see the guard in frame() below.
-var FRAME_GAP_S = 0.25;
-function frame(t) {
-  var dt = lastT ? (t - lastT) / 1000 : 0.016;
-  lastT = t;
-  if (dt > FRAME_GAP_S) {
-    // Drop this frame so the run cannot advance while unseen, and park
-    // the run paused so the player returns to a frozen game, not a
-    // game-over screen. step() already clamps one dt to 0.05s, but
-    // throttled background frames would still creep the run forward
-    // 0.05s at a time — that creep is what killed runs on tab switches.
-    pauseGame();
-    dt = 0;
-  }
-  step(dt);
-  draw();
-  requestAnimationFrame(frame);
+var rafId = null; // id of the pending rAF callback; null when the loop is stopped
+// A single frame gap over this long means the loop was suspended (hidden
+// tab, throttled rAF, device sleep) — park the run paused at once.
+var FRAME_GAP_S = 0.12;
+// A frame over this long counts as throttled; this many in a row parks the
+// run paused. Background rAF runs ~10fps (dt ~0.1s), which slips past the
+// single-gap guard, so the sustained-slow check is what catches it.
+var SLOW_FRAME_S = 0.05;
+var SLOW_FRAMES_MAX = 3;
+var slowFrames = 0;
+function startLoop() {
+  // Reset the clock so the next frame uses the first-frame dt (0.016) —
+  // this is what stops the ship jumping on resume.
+  lastT = 0;
+  slowFrames = 0;
+  if (rafId !== null) return; // already running
+  if (typeof requestAnimationFrame !== 'function') return;
+  rafId = requestAnimationFrame(frame);
 }
-if (typeof requestAnimationFrame === 'function') requestAnimationFrame(frame);
+function stopLoop() {
+  if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+}
+function frame(t) {
+  rafId = null; // this callback fired; clear before deciding whether to re-schedule
+  // Hard gate 1: the page is not visible — park the run paused, do not schedule.
+  var pageHidden = document.hidden ||
+    (typeof document.visibilityState !== 'undefined' && document.visibilityState !== 'visible');
+  if (pageHidden) { pauseGame('visibility'); return; }
+  if (G.mode === 'playing') {
+    var dt = lastT ? (t - lastT) / 1000 : 0.016;
+    lastT = t;
+    // Hard gate 2: a single frame gap too big — park the run paused at once.
+    if (dt > FRAME_GAP_S) { pauseGame('large-dt'); return; }
+    // Hard gate 3: sustained slow frames (throttled rAF) — park the run paused.
+    if (dt > SLOW_FRAME_S) {
+      slowFrames++;
+      if (slowFrames >= SLOW_FRAMES_MAX) { pauseGame('slow-frames'); return; }
+    } else {
+      slowFrames = 0;
+    }
+    step(Math.min(dt, 0.05));
+  } else {
+    // Title / game-over / paused: no run to advance, but keep the ambient
+    // animation (particles, twinkling stars) moving and the clock fresh.
+    step(0.016);
+    lastT = t;
+  }
+  draw();
+  // Keep the loop alive unless paused; title / game-over keep their ambient
+  // animation, and the loop only ever stops while paused.
+  if (G.mode !== 'paused') rafId = requestAnimationFrame(frame);
+}
+startLoop();
 
 // ---- input ----
 canvas.addEventListener('pointerdown', function (e) { e.preventDefault(); onTap(); });
@@ -569,10 +613,10 @@ document.addEventListener('keydown', function (e) {
 // report hidden while the game keeps running, so blur and pagehide
 // are second and third nets for the same signal.
 document.addEventListener('visibilitychange', function () {
-  if (document.hidden) pauseGame();
+  if (document.hidden) pauseGame('visibility');
 });
-window.addEventListener('blur', function () { pauseGame(); });
-window.addEventListener('pagehide', function () { pauseGame(); });
+window.addEventListener('blur', function () { pauseGame('blur'); });
+window.addEventListener('pagehide', function () { pauseGame('pagehide'); });
 
 // expose internals for the Node logic test harness
 if (typeof globalThis !== 'undefined') {
@@ -587,6 +631,8 @@ if (typeof globalThis !== 'undefined') {
     getDailySeed: function () { return dailySeed; },
     RESUME_GRACE_MS: RESUME_GRACE_MS,
     pauseGame: pauseGame,
+    startLoop: startLoop,
+    getPauseReason: function () { return pauseReason; },
     constants: { W: W, H: H, ORBIT_R: ORBIT_R, ORB_R: ORB_R }
   };
 }
