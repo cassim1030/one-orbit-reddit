@@ -15,6 +15,10 @@
  * 2026-12-03 v0.0.10 merged fix (Grok + Claude round 4): resume
  * hardening (cancel-before-schedule, forceZeroDt first frame) and the
  * no-input gate tightened to 1.5s — see scripts/port-engine.py.
+ * 2026-12-03 v0.0.11 merged fix (Grok + Claude round 5): rAF heartbeat
+ * (setInterval pauses when rAF stalls 180ms) and hasFocus() in Hard
+ * gate 1 (focusSeen guard) for the phone app-switch drift — see
+ * scripts/port-engine.py.
  * Single file, zero external dependencies. All art + audio procedural.
  * Loaded as a classic script from game.html; exposes window.__ONE_ORBIT__.
  */
@@ -250,7 +254,7 @@ function togglePause() {
 // nothing can advance while unseen) and draws once, so the player
 // returns to a visible PAUSED overlay ("Tap to resume") instead of
 // a stale frame. The reason is kept for debugging (getPauseReason).
-var pauseReason = ''; // visibility | large-dt | slow-frames | blur | pagehide | manual | signal | no-input | worker-timeout
+var pauseReason = ''; // visibility | large-dt | slow-frames | blur | pagehide | manual | signal | no-input | worker-timeout | freeze | raf-stall
 function pauseGame(reason) {
   if (G.mode !== 'playing') return;
   G.mode = 'paused';
@@ -558,6 +562,12 @@ function draw() {
 // ---- main loop ----
 var lastT = 0;
 var rafId = null; // id of the pending rAF callback; null when the loop is stopped
+var focusSeen = false; // v0.0.11: true once this run has seen the document
+// focused; arms the hasFocus() loss check in Hard gate 1 (a webview that
+// never gives focus never arms it, so a false "no focus" cannot pause
+// the game under the player's fingers - the v0.0.8 concern).
+var lastRafT = 0; // v0.0.11: Date.now() of the last frame() call; the rAF
+// heartbeat below pauses when this goes stale.
 var forceZeroDt = false; // v0.0.10: armed by startLoop, consumed by the
 // first frame — that frame steps with dt = 0 even if lastT was not
 // reset on this resume path (Grok C / Claude).
@@ -621,6 +631,10 @@ function startLoop() {
   lastT = 0;
   slowFrames = 0;
   forceZeroDt = true;
+  lastRafT = Date.now(); // v0.0.11: fresh heartbeat clock, so the interval
+  // below cannot false-pause on the first frames after a (re)start.
+  focusSeen = false; // v0.0.11: re-arm the hasFocus() check on the next
+  // frame that actually sees focus.
   if (typeof requestAnimationFrame !== 'function') return;
   rafId = requestAnimationFrame(frame);
 }
@@ -629,6 +643,8 @@ function stopLoop() {
 }
 function frame(t) {
   rafId = null; // this callback fired; clear before deciding whether to re-schedule
+  lastRafT = Date.now(); // v0.0.11: rAF heartbeat - the interval below pauses
+  // when this timestamp goes stale (rAF stopped while playing).
   // Hard gate 0 (v0.0.9): Worker heartbeat — no beat for 800ms while
   // playing means the page is hidden. Secondary only: the 1.5s
   // no-input gate below is the primary net (v0.0.10), so a dead Worker
@@ -636,8 +652,13 @@ function frame(t) {
   // fail-open).
   if (workerOK && G.mode === 'playing' && performance.now() - workerLastBeat > 800) { pauseGame('worker-timeout'); return; }
   // Hard gate 1: the page is not visible — park the run paused, do not schedule.
+  // v0.0.11: also park when the document loses focus, but only after focus
+  // was actually seen during this run (focusSeen). Grok: on some Android
+  // WebViews hasFocus() flips false slightly before visibilitychange fires.
+  if (G.mode === 'playing' && typeof document.hasFocus === 'function' && document.hasFocus()) { focusSeen = true; }
   var pageHidden = document.hidden ||
-    (typeof document.visibilityState !== 'undefined' && document.visibilityState !== 'visible');
+    (typeof document.visibilityState !== 'undefined' && document.visibilityState !== 'visible') ||
+    (focusSeen && typeof document.hasFocus === 'function' && !document.hasFocus());
   if (pageHidden) { pauseGame('visibility'); return; }
   if (G.mode === 'playing') {
     // First frame after a (re)start uses dt = 0 (lastT was reset by
@@ -677,6 +698,19 @@ function frame(t) {
   if (G.mode !== 'paused') rafId = requestAnimationFrame(frame);
 }
 initWorker(); // v0.0.9: Blob-URL heartbeat, liveness-checked (see group 13)
+// v0.0.11 rAF heartbeat (Claude's main fix): a main-thread setInterval
+// that pauses when rAF has not fired for 180ms. When the app is switched
+// away, rAF stops while setInterval keeps ticking for a few hundred ms,
+// so this catches the switch ~260ms in (80ms interval + 180ms threshold)
+// instead of waiting ~500ms for the OS visibility event. It only fires
+// while playing, and normal play refreshes lastRafT every ~16ms, so it
+// cannot false-pause a 0.5s no-input pause (the player sometimes does
+// not tap for 0.5s). Guarded by typeof so the Node test harness, which
+// does not stub setInterval, can still load the engine.
+function rafHeartbeatTick() {
+  if (G.mode === 'playing' && Date.now() - lastRafT > 180) { pauseGame('raf-stall'); }
+}
+if (typeof setInterval === 'function') { setInterval(rafHeartbeatTick, 80); }
 startLoop();
 
 // ---- input ----
@@ -698,6 +732,7 @@ document.addEventListener('visibilitychange', function () {
 });
 window.addEventListener('blur', function () { pauseGame('blur'); });
 window.addEventListener('pagehide', function () { pauseGame('pagehide'); });
+document.addEventListener('freeze', function () { pauseGame('freeze'); }); // v0.0.11: bonus net, usually later than visibility (Grok)
 
 // expose internals for the Node logic test harness
 if (typeof globalThis !== 'undefined') {
@@ -715,6 +750,7 @@ if (typeof globalThis !== 'undefined') {
     pauseGame: pauseGame,
     startLoop: startLoop,
     initWorker: initWorker,
+    rafHeartbeatTick: rafHeartbeatTick,
     workerOK: function () { return workerOK; },
     getPauseReason: function () { return pauseReason; },
     constants: { W: W, H: H, ORBIT_R: ORBIT_R, ORB_R: ORB_R }

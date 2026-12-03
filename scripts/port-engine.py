@@ -84,6 +84,21 @@ The game logic is copied VERBATIM except for these surgical changes:
        their ambient step); first frame after a (re)start uses dt = 0.
      - NOT changed: hasFocus() (same reason as before), wall-clock /
        drift detection (same reason as before).
+  11. v0.0.10 (2026-12-03, after Grok + Claude round 4): resume
+     hardening (startLoop cancels any pending rAF before scheduling,
+     forceZeroDt makes the first frame step with dt = 0) and the
+     no-input gate tightened to 1.5s.
+  12. v0.0.11 (2026-12-03, after Grok + Claude round 5 on the v0.0.10
+     phone retest): the phone test proved the run drifts ~60 deg (~0.5s)
+     after switching apps before pausing - the OS visibility event
+     arrives late, and no DOM event fires earlier (both advisors agree;
+     freeze fires later, not earlier). The fix is active detection:
+     a main-thread setInterval pauses when rAF has not fired for 180ms
+     (worst case ~260ms), and Hard gate 1 also parks the run when the
+     document loses focus after focus was seen (focusSeen guard, so a
+     webview that never gives focus never arms it). freeze is a bonus
+     net. NOT changed: FRAME_GAP_S already 0.12, pauseGame already
+     cancels rAF, NO_INPUT_MS stays 1.5s.
 
 Re-run: python3 scripts/port-engine.py
 Source (read-only, never modified): ../slapjam-3-game/index.html
@@ -120,6 +135,10 @@ HEADER = """/* ONE ORBIT — game engine (Reddit Devvit Web port).
  * 2026-12-03 v0.0.10 merged fix (Grok + Claude round 4): resume
  * hardening (cancel-before-schedule, forceZeroDt first frame) and the
  * no-input gate tightened to 1.5s — see scripts/port-engine.py.
+ * 2026-12-03 v0.0.11 merged fix (Grok + Claude round 5): rAF heartbeat
+ * (setInterval pauses when rAF stalls 180ms) and hasFocus() in Hard
+ * gate 1 (focusSeen guard) for the phone app-switch drift — see
+ * scripts/port-engine.py.
  * Single file, zero external dependencies. All art + audio procedural.
  * Loaded as a classic script from game.html; exposes window.__ONE_ORBIT__.
  */
@@ -829,6 +848,111 @@ sub(
     "  // can never leave the run unprotected (the v0.0.8 shell check was\n"
     "  // fail-open).\n",
     'heartbeat-gate-comment-1p5s',
+)
+
+# 15. v0.0.11 merged fix (2026-12-03, after Grok + Claude round 5 on the
+# v0.0.10 phone retest): the phone test proved the run drifts ~60 deg
+# (~0.5s) after switching apps before pausing - the OS visibility event
+# arrives late, and no DOM event fires earlier (both advisors agree;
+# freeze fires later, not earlier). The fix is active detection, not
+# waiting for an event:
+#   - rAF heartbeat (Claude's main fix): a main-thread setInterval that
+#     pauses when rAF has not fired for 180ms. Worst case ~260ms.
+#   - hasFocus() in Hard gate 1 (Grok's #1), guarded by focusSeen so a
+#     false "no focus" can never pause the game under the player's
+#     fingers (the v0.0.8 concern).
+#   - freeze listener as a bonus net (Claude; Grok: usually later).
+#   - NOT changed: FRAME_GAP_S is already 0.12 (Grok's tighten target),
+#     pauseGame already cancels rAF (Grok #3), NO_INPUT_MS stays 1500
+#     (both: do not shorten it - a real player sometimes does not tap
+#     for 0.5s). Date.now() (not performance.now()) for the heartbeat
+#     clock, so the Node test harness, which stubs Date but not
+#     performance, can drive the engine.
+sub(
+    "window.addEventListener('pagehide', function () { pauseGame('pagehide'); });\n",
+    "window.addEventListener('pagehide', function () { pauseGame('pagehide'); });\n"
+    "document.addEventListener('freeze', function () { pauseGame('freeze'); }); // v0.0.11: bonus net, usually later than visibility (Grok)\n",
+    'pause-signal-freeze',
+)
+sub(
+    "var pauseReason = ''; // visibility | large-dt | slow-frames | blur | pagehide | manual | signal | no-input | worker-timeout\n",
+    "var pauseReason = ''; // visibility | large-dt | slow-frames | blur | pagehide | manual | signal | no-input | worker-timeout | freeze | raf-stall\n",
+    'pause-reason-v0011',
+)
+sub(
+    "var lastT = 0;\n"
+    "var rafId = null; // id of the pending rAF callback; null when the loop is stopped\n",
+    "var lastT = 0;\n"
+    "var rafId = null; // id of the pending rAF callback; null when the loop is stopped\n"
+    "var focusSeen = false; // v0.0.11: true once this run has seen the document\n"
+    "// focused; arms the hasFocus() loss check in Hard gate 1 (a webview that\n"
+    "// never gives focus never arms it, so a false \"no focus\" cannot pause\n"
+    "// the game under the player's fingers - the v0.0.8 concern).\n"
+    "var lastRafT = 0; // v0.0.11: Date.now() of the last frame() call; the rAF\n"
+    "// heartbeat below pauses when this goes stale.\n",
+    'raf-heartbeat-vars',
+)
+sub(
+    "  var pageHidden = document.hidden ||\n"
+    "    (typeof document.visibilityState !== 'undefined' && document.visibilityState !== 'visible');\n"
+    "  if (pageHidden) { pauseGame('visibility'); return; }\n",
+    "  // v0.0.11: also park when the document loses focus, but only after focus\n"
+    "  // was actually seen during this run (focusSeen). Grok: on some Android\n"
+    "  // WebViews hasFocus() flips false slightly before visibilitychange fires.\n"
+    "  if (G.mode === 'playing' && typeof document.hasFocus === 'function' && document.hasFocus()) { focusSeen = true; }\n"
+    "  var pageHidden = document.hidden ||\n"
+    "    (typeof document.visibilityState !== 'undefined' && document.visibilityState !== 'visible') ||\n"
+    "    (focusSeen && typeof document.hasFocus === 'function' && !document.hasFocus());\n"
+    "  if (pageHidden) { pauseGame('visibility'); return; }\n",
+    'frame-hard-gate-1-focus',
+)
+sub(
+    "function frame(t) {\n"
+    "  rafId = null; // this callback fired; clear before deciding whether to re-schedule\n",
+    "function frame(t) {\n"
+    "  rafId = null; // this callback fired; clear before deciding whether to re-schedule\n"
+    "  lastRafT = Date.now(); // v0.0.11: rAF heartbeat - the interval below pauses\n"
+    "  // when this timestamp goes stale (rAF stopped while playing).\n",
+    'frame-raf-heartbeat-stamp',
+)
+sub(
+    "  lastT = 0;\n"
+    "  slowFrames = 0;\n"
+    "  forceZeroDt = true;\n",
+    "  lastT = 0;\n"
+    "  slowFrames = 0;\n"
+    "  forceZeroDt = true;\n"
+    "  lastRafT = Date.now(); // v0.0.11: fresh heartbeat clock, so the interval\n"
+    "  // below cannot false-pause on the first frames after a (re)start.\n"
+    "  focusSeen = false; // v0.0.11: re-arm the hasFocus() check on the next\n"
+    "  // frame that actually sees focus.\n",
+    'startloop-raf-heartbeat-reset',
+)
+sub(
+    "initWorker(); // v0.0.9: Blob-URL heartbeat, liveness-checked (see group 13)\n"
+    "startLoop();\n",
+    "initWorker(); // v0.0.9: Blob-URL heartbeat, liveness-checked (see group 13)\n"
+    "// v0.0.11 rAF heartbeat (Claude's main fix): a main-thread setInterval\n"
+    "// that pauses when rAF has not fired for 180ms. When the app is switched\n"
+    "// away, rAF stops while setInterval keeps ticking for a few hundred ms,\n"
+    "// so this catches the switch ~260ms in (80ms interval + 180ms threshold)\n"
+    "// instead of waiting ~500ms for the OS visibility event. It only fires\n"
+    "// while playing, and normal play refreshes lastRafT every ~16ms, so it\n"
+    "// cannot false-pause a 0.5s no-input pause (the player sometimes does\n"
+    "// not tap for 0.5s). Guarded by typeof so the Node test harness, which\n"
+    "// does not stub setInterval, can still load the engine.\n"
+    "function rafHeartbeatTick() {\n"
+    "  if (G.mode === 'playing' && Date.now() - lastRafT > 180) { pauseGame('raf-stall'); }\n"
+    "}\n"
+    "if (typeof setInterval === 'function') { setInterval(rafHeartbeatTick, 80); }\n"
+    "startLoop();\n",
+    'raf-heartbeat-boot',
+)
+sub(
+    "    initWorker: initWorker,\n",
+    "    initWorker: initWorker,\n"
+    "    rafHeartbeatTick: rafHeartbeatTick,\n",
+    'expose-raf-heartbeat',
 )
 
 DST.write_text(HEADER + src, encoding='utf-8')

@@ -569,5 +569,49 @@ check('one star seeded on the ring', G.starsOnRing.length === 1);
     rafCallback ? 'set' : 'null');
 }
 
+// 32. v0.0.11 rAF heartbeat + hasFocus (Grok + Claude round 5, 2026-12-03):
+// the phone test proved the run drifts ~60 deg (~0.5s) after switching
+// apps before pausing. A main-thread setInterval pauses when rAF has not
+// fired for 180ms (worst case ~260ms), and Hard gate 1 also parks the run
+// when the document loses focus after focus was seen (focusSeen guard, so
+// a webview that never gives focus never arms it). Date.now is mocked so
+// the test controls the clock, as in test 30.
+{
+  const realNow = sandbox.Date.now;
+  let fakeNow = realNow();
+  sandbox.Date.now = () => fakeNow;
+  try {
+    freshStart();
+    runFrames(5); // steady state: lastRafT fresh, lastT set
+    // (a) 100ms since the last frame: under the 180ms threshold, no pause.
+    fakeNow += 100;
+    O.rafHeartbeatTick();
+    check('heartbeat does not pause on a fresh rAF', G.mode === 'playing', G.mode);
+    // (b) 200ms since the last frame: over the threshold, parks paused.
+    fakeNow += 100;
+    O.rafHeartbeatTick();
+    check('heartbeat pauses when rAF stalls 200ms', G.mode === 'paused', G.mode);
+    check('raf-stall pause reason', O.getPauseReason() === 'raf-stall', O.getPauseReason());
+    // (c) hasFocus: resume, see focus, then lose it -> parks paused.
+    O.onTap(); // resume (resets lastRafT and focusSeen)
+    sandbox.document.hasFocus = () => true;
+    let cb = rafCallback; rafCallback = null; cb(2000); // sees focus
+    check('focus seen while playing', G.mode === 'playing', G.mode);
+    sandbox.document.hasFocus = () => false;
+    cb = rafCallback; rafCallback = null; cb(2016); // focus lost
+    check('focus loss parks the run paused', G.mode === 'paused', G.mode);
+    check('focus-loss pause reason', O.getPauseReason() === 'visibility', O.getPauseReason());
+    // (d) A webview that never gives focus never arms the check: with
+    // hasFocus absent, losing "focus" cannot pause the run.
+    delete sandbox.document.hasFocus;
+    O.onTap(); // resume again
+    cb = rafCallback; rafCallback = null; cb(2032);
+    check('no hasFocus stub means no focus pause', G.mode === 'playing', G.mode);
+  } finally {
+    sandbox.Date.now = realNow;
+    delete sandbox.document.hasFocus;
+  }
+}
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
