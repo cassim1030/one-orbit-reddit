@@ -19,6 +19,11 @@
  * (setInterval pauses when rAF stalls 180ms) and hasFocus() in Hard
  * gate 1 (focusSeen guard) for the phone app-switch drift — see
  * scripts/port-engine.py.
+ * 2026-12-03 v0.0.12 merged fix (Grok + Claude round 6): resume jump
+ * regression (67-145 deg) — first frame after a (re)start syncs the
+ * clock so dt is 0 (lastT = null guard, falls through so the safety
+ * gates still run), and the rAF heartbeat is muted for 300ms after a
+ * (re)start (resumeGuardUntil) — see scripts/port-engine.py.
  * Single file, zero external dependencies. All art + audio procedural.
  * Loaded as a classic script from game.html; exposes window.__ONE_ORBIT__.
  */
@@ -568,6 +573,8 @@ var focusSeen = false; // v0.0.11: true once this run has seen the document
 // the game under the player's fingers - the v0.0.8 concern).
 var lastRafT = 0; // v0.0.11: Date.now() of the last frame() call; the rAF
 // heartbeat below pauses when this goes stale.
+var resumeGuardUntil = 0; // v0.0.12: Date.now() until which the rAF
+// heartbeat must not pause (set on every (re)start, +300ms).
 var forceZeroDt = false; // v0.0.10: armed by startLoop, consumed by the
 // first frame — that frame steps with dt = 0 even if lastT was not
 // reset on this resume path (Grok C / Claude).
@@ -628,13 +635,18 @@ function startLoop() {
   // (lastT = 0 alone did not survive every resume path — the v0.0.9
   // retest still jumped 90-110° on resume).
   if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
-  lastT = 0;
+  lastT = null; // v0.0.12: clock not synced yet; the null guard in frame()
+  // turns the first frame after every (re)start into a pure clock-sync
+  // that never steps, so a stale dt can never reach the run (Claude A).
   slowFrames = 0;
   forceZeroDt = true;
   lastRafT = Date.now(); // v0.0.11: fresh heartbeat clock, so the interval
   // below cannot false-pause on the first frames after a (re)start.
   focusSeen = false; // v0.0.11: re-arm the hasFocus() check on the next
   // frame that actually sees focus.
+  resumeGuardUntil = Date.now() + 300; // v0.0.12: the rAF heartbeat must
+  // not pause within 300ms of a (re)start, so a fresh loop can get going
+  // before the stall check can fire (Grok step 3).
   if (typeof requestAnimationFrame !== 'function') return;
   rafId = requestAnimationFrame(frame);
 }
@@ -660,6 +672,12 @@ function frame(t) {
     (typeof document.visibilityState !== 'undefined' && document.visibilityState !== 'visible') ||
     (focusSeen && typeof document.hasFocus === 'function' && !document.hasFocus());
   if (pageHidden) { pauseGame('visibility'); return; }
+  // v0.0.12: first frame after a (re)start only syncs the clock - dt below
+  // is 0, so it cannot step with a stale dt no matter how many pause/resume
+  // cycles the heartbeat caused (Claude fix A, Grok step 2). Falls through
+  // (no early return) so the safety gates below still run on this frame;
+  // the playing branch keeps its dt = 0 / forceZeroDt path as a backup.
+  if (lastT === null) { lastT = t; }
   if (G.mode === 'playing') {
     // First frame after a (re)start uses dt = 0 (lastT was reset by
     // startLoop): the ship cannot jump on resume (v0.0.9, Grok).
@@ -708,6 +726,8 @@ initWorker(); // v0.0.9: Blob-URL heartbeat, liveness-checked (see group 13)
 // not tap for 0.5s). Guarded by typeof so the Node test harness, which
 // does not stub setInterval, can still load the engine.
 function rafHeartbeatTick() {
+  if (Date.now() < resumeGuardUntil) { return; } // v0.0.12: muted for 300ms
+  // after a (re)start so a fresh loop can get going (Grok step 3).
   if (G.mode === 'playing' && Date.now() - lastRafT > 180) { pauseGame('raf-stall'); }
 }
 if (typeof setInterval === 'function') { setInterval(rafHeartbeatTick, 80); }

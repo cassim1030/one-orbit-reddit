@@ -456,9 +456,10 @@ check('one star seeded on the ring', G.starsOnRing.length === 1);
   check('resume restarts the rAF loop', rafCallback !== null);
   check('resume after loop stop works', G.mode === 'playing', G.mode);
   // (c) Sustained slow frames (3 x 60ms) park the run paused. Drive the
-  // frames manually with explicit timestamps (lastT was reset to 0 by the
-  // resume, so the first frame uses the first-frame dt).
-  let cb = rafCallback; rafCallback = null; cb(1000); // dt=0.016, lastT=1000
+  // frames manually with explicit timestamps (the resume reset lastT to
+  // null, so the first frame is the v0.0.12 clock-sync + forceZeroDt and
+  // steps with dt = 0; the slow frames are counted from the second frame).
+  let cb = rafCallback; rafCallback = null; cb(1000); // clock-sync, dt=0, lastT=1000
   const t2 = G.time;
   cb = rafCallback; rafCallback = null; cb(1060); // dt=0.06 -> slow 1
   check('one slow frame does not pause yet', G.mode === 'playing', G.mode);
@@ -485,10 +486,13 @@ check('one star seeded on the ring', G.starsOnRing.length === 1);
   sandbox.document.visibilityState = 'visible';
   O.onTap();
   check('resume after visibility pause works', G.mode === 'playing', G.mode);
-  // (f) A single gap over 0.12s (not just 0.25s) parks the run.
-  cb = rafCallback; rafCallback = null; cb(2000); // dt=0.016, lastT=2000
+  // (f) A single gap over 0.12s (not just 0.25s) parks the run. The resume
+  // reset lastT to null, so the first frame is the v0.0.12 clock-sync and
+  // the second is forceZeroDt; the gap is measured from the third frame.
+  cb = rafCallback; rafCallback = null; cb(2000); // clock-sync, lastT=2000
+  cb = rafCallback; rafCallback = null; cb(2016); // forceZeroDt, dt=0, lastT=2016
   const t4 = G.time;
-  cb = rafCallback; rafCallback = null; cb(2200); // dt=0.2 > 0.12 -> pause
+  cb = rafCallback; rafCallback = null; cb(2216); // dt=0.2 > 0.12 -> pause
   check('0.2s gap parks the run paused', G.mode === 'paused', G.mode);
   check('0.2s gap reason', O.getPauseReason() === 'large-dt', O.getPauseReason());
   check('0.2s gap does not move the ship', G.time === t4, `time ${t4} -> ${G.time}`);
@@ -553,7 +557,8 @@ check('one star seeded on the ring', G.starsOnRing.length === 1);
   O.onTap(); // resume
   check('resume does not move the ship', G.angle === angleBeforePause,
     `angle ${G.angle} vs ${angleBeforePause}`);
-  // First frame after resume: dt = 0, angle unchanged.
+  // First frame after resume: dt = 0, angle unchanged (v0.0.12: the null
+  // guard syncs the clock and forceZeroDt is consumed on this same frame).
   let cb = rafCallback; rafCallback = null; cb(1000);
   check('first frame after resume steps with dt = 0', G.angle === angleBeforePause,
     `angle ${G.angle} vs ${angleBeforePause}`);
@@ -583,14 +588,16 @@ check('one star seeded on the ring', G.starsOnRing.length === 1);
   try {
     freshStart();
     runFrames(5); // steady state: lastRafT fresh, lastT set
-    // (a) 100ms since the last frame: under the 180ms threshold, no pause.
+    // (a) 100ms since the last frame: under the 180ms threshold, no pause
+    // (also inside the v0.0.12 300ms resume guard).
     fakeNow += 100;
     O.rafHeartbeatTick();
     check('heartbeat does not pause on a fresh rAF', G.mode === 'playing', G.mode);
-    // (b) 200ms since the last frame: over the threshold, parks paused.
-    fakeNow += 100;
+    // (b) 350ms since the last frame: past the 300ms resume guard and over
+    // the 180ms threshold, parks paused.
+    fakeNow += 250;
     O.rafHeartbeatTick();
-    check('heartbeat pauses when rAF stalls 200ms', G.mode === 'paused', G.mode);
+    check('heartbeat pauses when rAF stalls 350ms', G.mode === 'paused', G.mode);
     check('raf-stall pause reason', O.getPauseReason() === 'raf-stall', O.getPauseReason());
     // (c) hasFocus: resume, see focus, then lose it -> parks paused.
     O.onTap(); // resume (resets lastRafT and focusSeen)
@@ -610,6 +617,60 @@ check('one star seeded on the ring', G.starsOnRing.length === 1);
   } finally {
     sandbox.Date.now = realNow;
     delete sandbox.document.hasFocus;
+  }
+}
+
+// 33. v0.0.12 resume-jump regression fix (Grok + Claude round 6, 2026-12-03):
+// the v0.0.11 desktop retest showed resume jumping 67-145 deg (a regression
+// from 0-3 deg in v0.0.10). Both advisors blame the rAF heartbeat: it keeps
+// running while paused and can force a pause/resume cycle whose second
+// resume leaves a stale time base. Merged fix: the first frame after every
+// (re)start is a pure clock-sync that never steps (lastT = null guard), and
+// the heartbeat is muted for 300ms after a (re)start (resumeGuardUntil).
+{
+  const realNow = sandbox.Date.now;
+  let fakeNow = realNow();
+  sandbox.Date.now = () => fakeNow;
+  try {
+    freshStart();
+    runFrames(10);
+    const angleBeforePause = G.angle;
+    // (a) Double pause/resume cycle (the heartbeat scenario): resume #1,
+    // run a few frames, pause again, resume #2. The first frame after
+    // resume #2, with a timestamp far in the future (stale clock), must
+    // only sync the clock and never step.
+    O.togglePause();
+    O.onTap(); // resume #1
+    let cb = rafCallback; rafCallback = null; cb(1000); // clock-sync + forceZeroDt, dt=0
+    cb = rafCallback; rafCallback = null; cb(1016); // first real step
+    cb = rafCallback; rafCallback = null; cb(1032); // second real step
+    check('resume #1 settles with only a small advance',
+      Math.abs(G.angle - angleBeforePause) < 0.25, `moved ${Math.abs(G.angle - angleBeforePause)}`);
+    O.togglePause(); // pause again (heartbeat-style second pause)
+    const angleBeforeResume2 = G.angle;
+    O.onTap(); // resume #2
+    cb = rafCallback; rafCallback = null; cb(200000); // huge timestamp jump
+    check('first frame after resume #2 never steps (null guard)',
+      G.angle === angleBeforeResume2, `angle ${G.angle} vs ${angleBeforeResume2}`);
+    const angleAfterSync = G.angle;
+    cb = rafCallback; rafCallback = null; cb(200016); // first real step
+    const moved2 = Math.abs(G.angle - angleAfterSync);
+    check('second frame after resume #2 advances only a little',
+      moved2 > 0 && moved2 < 0.25, `moved ${moved2}`);
+    // (b) Heartbeat muted for 300ms after the (re)start: lastRafT is stale
+    // by 200ms (over the 180ms threshold), but the tick must not pause
+    // while the guard window is open.
+    fakeNow += 200; // 200ms after resume #2, inside the 300ms guard
+    O.rafHeartbeatTick();
+    check('heartbeat muted within 300ms of a restart', G.mode === 'playing', G.mode);
+    // (c) After the guard expires (400ms after the restart), a stale rAF
+    // does pause again (the guard does not permanently disable it).
+    fakeNow += 200; // 400ms after resume #2, past the 300ms guard
+    O.rafHeartbeatTick();
+    check('heartbeat pauses again once the guard expires', G.mode === 'paused', G.mode);
+    check('raf-stall pause reason after guard', O.getPauseReason() === 'raf-stall', O.getPauseReason());
+  } finally {
+    sandbox.Date.now = realNow;
   }
 }
 

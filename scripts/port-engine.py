@@ -99,6 +99,17 @@ The game logic is copied VERBATIM except for these surgical changes:
      webview that never gives focus never arms it). freeze is a bonus
      net. NOT changed: FRAME_GAP_S already 0.12, pauseGame already
      cancels rAF, NO_INPUT_MS stays 1.5s.
+  13. v0.0.12 (2026-12-03, after Grok + Claude round 6 on the v0.0.11
+     desktop retest): resume jumped 67-145 deg (a regression from 0-3
+     deg in v0.0.10). Both advisors blame the rAF heartbeat: it keeps
+     running while paused and can force a pause/resume cycle whose
+     second resume leaves a stale time base, so a later frame eats a
+     huge dt. Merged fix: startLoop sets lastT = null and the first
+     frame after every (re)start syncs the clock so dt is 0 (it falls
+     through so the safety gates still run) (Claude fix A, Grok step 2),
+     and the heartbeat is muted for 300ms after a (re)start via
+     resumeGuardUntil (Grok step 3). forceZeroDt stays as a backup. NOT changed: the heartbeat itself, hasFocus(),
+     freeze, FRAME_GAP_S, NO_INPUT_MS.
 
 Re-run: python3 scripts/port-engine.py
 Source (read-only, never modified): ../slapjam-3-game/index.html
@@ -139,6 +150,11 @@ HEADER = """/* ONE ORBIT — game engine (Reddit Devvit Web port).
  * (setInterval pauses when rAF stalls 180ms) and hasFocus() in Hard
  * gate 1 (focusSeen guard) for the phone app-switch drift — see
  * scripts/port-engine.py.
+ * 2026-12-03 v0.0.12 merged fix (Grok + Claude round 6): resume jump
+ * regression (67-145 deg) — first frame after a (re)start syncs the
+ * clock so dt is 0 (lastT = null guard, falls through so the safety
+ * gates still run), and the rAF heartbeat is muted for 300ms after a
+ * (re)start (resumeGuardUntil) — see scripts/port-engine.py.
  * Single file, zero external dependencies. All art + audio procedural.
  * Loaded as a classic script from game.html; exposes window.__ONE_ORBIT__.
  */
@@ -953,6 +969,63 @@ sub(
     "    initWorker: initWorker,\n"
     "    rafHeartbeatTick: rafHeartbeatTick,\n",
     'expose-raf-heartbeat',
+)
+
+# ---- group 16: v0.0.12 resume-jump regression fix (Grok + Claude round 6) ----
+sub(
+    "var lastRafT = 0; // v0.0.11: Date.now() of the last frame() call; the rAF\n"
+    "// heartbeat below pauses when this goes stale.\n",
+    "var lastRafT = 0; // v0.0.11: Date.now() of the last frame() call; the rAF\n"
+    "// heartbeat below pauses when this goes stale.\n"
+    "var resumeGuardUntil = 0; // v0.0.12: Date.now() until which the rAF\n"
+    "// heartbeat must not pause (set on every (re)start, +300ms).\n",
+    'resume-guard-var',
+)
+sub(
+    "  lastT = 0;\n"
+    "  slowFrames = 0;\n"
+    "  forceZeroDt = true;\n"
+    "  lastRafT = Date.now(); // v0.0.11: fresh heartbeat clock, so the interval\n"
+    "  // below cannot false-pause on the first frames after a (re)start.\n"
+    "  focusSeen = false; // v0.0.11: re-arm the hasFocus() check on the next\n"
+    "  // frame that actually sees focus.\n",
+    "  lastT = null; // v0.0.12: clock not synced yet; the null guard in frame()\n"
+    "  // turns the first frame after every (re)start into a pure clock-sync\n"
+    "  // that never steps, so a stale dt can never reach the run (Claude A).\n"
+    "  slowFrames = 0;\n"
+    "  forceZeroDt = true;\n"
+    "  lastRafT = Date.now(); // v0.0.11: fresh heartbeat clock, so the interval\n"
+    "  // below cannot false-pause on the first frames after a (re)start.\n"
+    "  focusSeen = false; // v0.0.11: re-arm the hasFocus() check on the next\n"
+    "  // frame that actually sees focus.\n"
+    "  resumeGuardUntil = Date.now() + 300; // v0.0.12: the rAF heartbeat must\n"
+    "  // not pause within 300ms of a (re)start, so a fresh loop can get going\n"
+    "  // before the stall check can fire (Grok step 3).\n",
+    'startloop-v0012-clock-reset',
+)
+sub(
+    "  if (pageHidden) { pauseGame('visibility'); return; }\n"
+    "  if (G.mode === 'playing') {\n",
+    "  if (pageHidden) { pauseGame('visibility'); return; }\n"
+    "  // v0.0.12: first frame after a (re)start only syncs the clock - dt below\n"
+    "  // is 0, so it cannot step with a stale dt no matter how many pause/resume\n"
+    "  // cycles the heartbeat caused (Claude fix A, Grok step 2). Falls through\n"
+    "  // (no early return) so the safety gates below still run on this frame;\n"
+    "  // the playing branch keeps its dt = 0 / forceZeroDt path as a backup.\n"
+    "  if (lastT === null) { lastT = t; }\n"
+    "  if (G.mode === 'playing') {\n",
+    'frame-first-frame-clock-sync',
+)
+sub(
+    "function rafHeartbeatTick() {\n"
+    "  if (G.mode === 'playing' && Date.now() - lastRafT > 180) { pauseGame('raf-stall'); }\n"
+    "}\n",
+    "function rafHeartbeatTick() {\n"
+    "  if (Date.now() < resumeGuardUntil) { return; } // v0.0.12: muted for 300ms\n"
+    "  // after a (re)start so a fresh loop can get going (Grok step 3).\n"
+    "  if (G.mode === 'playing' && Date.now() - lastRafT > 180) { pauseGame('raf-stall'); }\n"
+    "}\n",
+    'resume-jump-v0012',
 )
 
 DST.write_text(HEADER + src, encoding='utf-8')
