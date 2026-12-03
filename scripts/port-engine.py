@@ -117,6 +117,9 @@ HEADER = """/* ONE ORBIT — game engine (Reddit Devvit Web port).
  * 2026-12-03 v0.0.9 merged fix (4s no-input gate as the primary net,
  * Worker heartbeat moved into frame() as a Blob-URL secondary, no step
  * while paused, first frame dt = 0) — see scripts/port-engine.py.
+ * 2026-12-03 v0.0.10 merged fix (Grok + Claude round 4): resume
+ * hardening (cancel-before-schedule, forceZeroDt first frame) and the
+ * no-input gate tightened to 1.5s — see scripts/port-engine.py.
  * Single file, zero external dependencies. All art + audio procedural.
  * Loaded as a classic script from game.html; exposes window.__ONE_ORBIT__.
  */
@@ -720,6 +723,112 @@ sub(
     "    initWorker: initWorker,\n"
     "    workerOK: function () { return workerOK; },\n",
     'expose-worker-v009',
+)
+
+# 14. v0.0.10 merged fix (2026-12-03, after Grok + Claude round 4):
+# the v0.0.9 retest proved the 4s gate works as the primary net (30s test:
+# +2, no Game Over) but resume still jumps 90-110° and the 5s test cannot
+# prove an immediate freeze (+22 = ~4s of normal play before the gate).
+# Both advisors agree: the jump is multiple frames / a huge dt at resume
+# (one frame can turn at most ~12°), the 30s 130° is normal pre-freeze
+# movement, and the 5s +22 is expected under a 4s gate. Merged fix:
+# (a) harden the resume — cancel any pending rAF before scheduling, arm a
+# forceZeroDt flag consumed by the first frame (lastT = 0 alone did not
+# survive every resume path); (b) tighten the no-input gate to 1.5s
+# (Grok's recommendation; Claude's strict range is 0.5-1s) so the 5s test
+# can prove a near-immediate freeze. NOT taken: Grok's step() guard
+# (dt > 0.08 -> return) — step() is designed to clamp large dt to 0.05
+# and still advance (test 3 relies on O.step(0.5) moving the ship), and
+# frame() already clamps dt to 0.05 before calling step(), so the guard
+# is redundant here and would break the clamp contract. The 5s acceptance
+# is now: no Game Over and a small score increase (<= ~12: 1.5s of play
+# plus at most one star); the 30s test the same; pause/resume must jump
+# <= 15°.
+sub(
+    "var lastT = 0;\n"
+    "var rafId = null; // id of the pending rAF callback; null when the loop is stopped\n",
+    "var lastT = 0;\n"
+    "var rafId = null; // id of the pending rAF callback; null when the loop is stopped\n"
+    "var forceZeroDt = false; // v0.0.10: armed by startLoop, consumed by the\n"
+    "// first frame — that frame steps with dt = 0 even if lastT was not\n"
+    "// reset on this resume path (Grok C / Claude).\n",
+    'force-zero-dt-var',
+)
+sub(
+    "function startLoop() {\n"
+    "  // Reset the clock so the next frame uses the first-frame dt (0) —\n"
+    "  // this is what stops the ship jumping on resume (v0.0.9, Grok).\n"
+    "  lastT = 0;\n"
+    "  slowFrames = 0;\n"
+    "  if (rafId !== null) return; // already running\n"
+    "  if (typeof requestAnimationFrame !== 'function') return;\n"
+    "  rafId = requestAnimationFrame(frame);\n"
+    "}\n",
+    "function startLoop() {\n"
+    "  // v0.0.10: harden the (re)start. Cancel any pending callback first\n"
+    "  // so a stale rAF can never fire after the clock reset (Grok B /\n"
+    "  // Claude double-loop); then reset the clock and arm forceZeroDt so\n"
+    "  // the first frame steps with dt = 0 no matter which path got here\n"
+    "  // (lastT = 0 alone did not survive every resume path — the v0.0.9\n"
+    "  // retest still jumped 90-110° on resume).\n"
+    "  if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }\n"
+    "  lastT = 0;\n"
+    "  slowFrames = 0;\n"
+    "  forceZeroDt = true;\n"
+    "  if (typeof requestAnimationFrame !== 'function') return;\n"
+    "  rafId = requestAnimationFrame(frame);\n"
+    "}\n",
+    'startloop-harden-v010',
+)
+sub(
+    "    // First frame after a (re)start uses dt = 0 (lastT was reset by\n"
+    "    // startLoop): the ship cannot jump on resume (v0.0.9, Grok).\n"
+    "    var dt = lastT ? (t - lastT) / 1000 : 0;\n"
+    "    lastT = t;\n",
+    "    // First frame after a (re)start uses dt = 0 (lastT was reset by\n"
+    "    // startLoop): the ship cannot jump on resume (v0.0.9, Grok).\n"
+    "    var dt = lastT ? (t - lastT) / 1000 : 0;\n"
+    "    lastT = t;\n"
+    "    // v0.0.10: force the first frame after a (re)start to dt = 0 even\n"
+    "    // if lastT was not reset on this path (Grok C / Claude). Consumed\n"
+    "    // here, before any gate or step, so a stale dt can never reach the\n"
+    "    // run or trip a spurious large-dt pause.\n"
+    "    if (forceZeroDt) { dt = 0; forceZeroDt = false; }\n",
+    'frame-consume-force-zero-dt',
+)
+sub(
+    "// v0.0.8 no-input watchdog (see group 12), tightened to 4s in v0.0.9\n"
+    "// (see group 13): 4s without any pointer/key activity while playing\n"
+    "// means the player left, however the embed reports visibility. Updated\n"
+    "// on every input (document level, so taps on the shell's buttons count\n"
+    "// too) and on every start / resume. 4s is the primary net now: the\n"
+    "// v0.0.8 retest showed the 8s gate fires (30s test: 68 = 6 stars + 8s)\n"
+    "// but 8s is too slow — the 5s test dies before it can fire.\n"
+    "var NO_INPUT_MS = 4000;\n",
+    "// v0.0.8 no-input watchdog (see group 12), tightened to 4s in v0.0.9\n"
+    "// (see group 13) and to 1.5s in v0.0.10 (see group 14): 1.5s without\n"
+    "// any pointer/key activity while playing means the player left, however\n"
+    "// the embed reports visibility. Updated on every input (document level,\n"
+    "// so taps on the shell's buttons count too) and on every start / resume.\n"
+    "// 1.5s is the primary net now: the v0.0.9 retest showed the 4s gate\n"
+    "// fires (30s test: +2, no Game Over) but 4s is too slow — the 5s test\n"
+    "// cannot prove an immediate freeze (+22 = ~4s of normal play). Grok\n"
+    "// recommends 1.5s (Claude's strict range is 0.5-1s); 1.5s is the least\n"
+    "// likely to false-pause normal play (a real player taps every 1-2s).\n"
+    "var NO_INPUT_MS = 1500;\n",
+    'no-input-1p5s',
+)
+sub(
+    "  // Hard gate 0 (v0.0.9): Worker heartbeat — no beat for 800ms while\n"
+    "  // playing means the page is hidden. Secondary only: the 4s no-input\n"
+    "  // gate below is the primary net, so a dead Worker can never leave\n"
+    "  // the run unprotected (the v0.0.8 shell check was fail-open).\n",
+    "  // Hard gate 0 (v0.0.9): Worker heartbeat — no beat for 800ms while\n"
+    "  // playing means the page is hidden. Secondary only: the 1.5s\n"
+    "  // no-input gate below is the primary net (v0.0.10), so a dead Worker\n"
+    "  // can never leave the run unprotected (the v0.0.8 shell check was\n"
+    "  // fail-open).\n",
+    'heartbeat-gate-comment-1p5s',
 )
 
 DST.write_text(HEADER + src, encoding='utf-8')

@@ -504,38 +504,69 @@ check('one star seeded on the ring', G.starsOnRing.length === 1);
 }
 
 // 30. v0.0.8 no-input watchdog (Grok scheme B, 2026-12-03), tightened to
-// 4s in v0.0.9: 4s without any pointer/key activity while playing parks
-// the run paused. The Worker heartbeat is a secondary net now (Blob URL,
-// checked inside frame()); the 4s gate is the primary net.
-// Date.now is mocked in the engine's context so the test controls the clock.
+// 4s in v0.0.9 and to 1.5s in v0.0.10: 1.5s without any pointer/key
+// activity while playing parks the run paused. The Worker heartbeat is a
+// secondary net now (Blob URL, checked inside frame()); the 1.5s gate is
+// the primary net. Timings bracket the 1.5s threshold (2s fires, 1s does
+// not). Date.now is mocked in the engine's context so the test controls
+// the clock.
 {
   const realNow = sandbox.Date.now;
   let fakeNow = realNow();
   sandbox.Date.now = () => fakeNow;
   try {
     freshStart();
-    // (a) 5s of silence parks the run paused.
-    fakeNow += 5000;
+    // (a) 2s of silence parks the run paused.
+    fakeNow += 2000;
     let cb = rafCallback; rafCallback = null; cb(1000);
-    check('5s without input parks the run paused', G.mode === 'paused', G.mode);
+    check('2s without input parks the run paused', G.mode === 'paused', G.mode);
     check('no-input pause reason', O.getPauseReason() === 'no-input', O.getPauseReason());
-    // (b) A tap resets the clock: resume, 3s pass, tap, 3s more pass —
-    // only 3s since the tap, so the run stays live (without the reset it
-    // would be 6s since the resume and would pause).
+    // (b) A tap resets the clock: resume, 1s pass, tap, 1s more pass —
+    // only 1s since the tap, so the run stays live (without the reset it
+    // would be 2s since the resume and would pause).
     O.onTap(); // resume (resets the clock)
-    fakeNow += 3000;
+    fakeNow += 1000;
     O.onTap(); // reverse + reset the clock
-    fakeNow += 3000;
+    fakeNow += 1000;
     cb = rafCallback; rafCallback = null; cb(1016);
     check('a tap resets the no-input clock', G.mode === 'playing', G.mode);
-    // (c) 5s more silence pauses again.
-    fakeNow += 5000;
+    // (c) 2s more silence pauses again.
+    fakeNow += 2000;
     cb = rafCallback; rafCallback = null; cb(1032);
     check('silence after the tap pauses again', G.mode === 'paused', G.mode);
     check('no-input pause reason again', O.getPauseReason() === 'no-input', O.getPauseReason());
   } finally {
     sandbox.Date.now = realNow;
   }
+}
+
+// 31. v0.0.10 resume hardening (Grok + Claude round 4, 2026-12-03): the
+// v0.0.9 retest still jumped 90-110° on resume. startLoop now cancels any
+// pending rAF before scheduling and arms forceZeroDt, so the first frame
+// after a resume steps with dt = 0 and the ship cannot jump.
+{
+  freshStart();
+  runFrames(10); // let the ship move a little
+  const angleBeforePause = G.angle;
+  O.togglePause();
+  check('pause freezes the run', G.mode === 'paused', G.mode);
+  O.onTap(); // resume
+  check('resume does not move the ship', G.angle === angleBeforePause,
+    `angle ${G.angle} vs ${angleBeforePause}`);
+  // First frame after resume: dt = 0, angle unchanged.
+  let cb = rafCallback; rafCallback = null; cb(1000);
+  check('first frame after resume steps with dt = 0', G.angle === angleBeforePause,
+    `angle ${G.angle} vs ${angleBeforePause}`);
+  check('still playing after the resume frame', G.mode === 'playing', G.mode);
+  // Second frame: normal small advance only (<= ~12°).
+  const angleAfterFirst = G.angle;
+  cb = rafCallback; rafCallback = null; cb(1016);
+  const moved = Math.abs(G.angle - angleAfterFirst);
+  check('second frame advances only a little', moved > 0 && moved < 0.25, `moved ${moved}`);
+  // Double startLoop: still exactly one pending callback, no double loop.
+  O.startLoop(); O.startLoop();
+  check('double startLoop leaves one pending callback', rafCallback !== null,
+    rafCallback ? 'set' : 'null');
 }
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

@@ -12,6 +12,9 @@
  * 2026-12-03 v0.0.9 merged fix (4s no-input gate as the primary net,
  * Worker heartbeat moved into frame() as a Blob-URL secondary, no step
  * while paused, first frame dt = 0) — see scripts/port-engine.py.
+ * 2026-12-03 v0.0.10 merged fix (Grok + Claude round 4): resume
+ * hardening (cancel-before-schedule, forceZeroDt first frame) and the
+ * no-input gate tightened to 1.5s — see scripts/port-engine.py.
  * Single file, zero external dependencies. All art + audio procedural.
  * Loaded as a classic script from game.html; exposes window.__ONE_ORBIT__.
  */
@@ -555,6 +558,9 @@ function draw() {
 // ---- main loop ----
 var lastT = 0;
 var rafId = null; // id of the pending rAF callback; null when the loop is stopped
+var forceZeroDt = false; // v0.0.10: armed by startLoop, consumed by the
+// first frame — that frame steps with dt = 0 even if lastT was not
+// reset on this resume path (Grok C / Claude).
 // A single frame gap over this long means the loop was suspended (hidden
 // tab, throttled rAF, device sleep) — park the run paused at once.
 var FRAME_GAP_S = 0.12;
@@ -565,13 +571,16 @@ var SLOW_FRAME_S = 0.05;
 var SLOW_FRAMES_MAX = 3;
 var slowFrames = 0;
 // v0.0.8 no-input watchdog (see group 12), tightened to 4s in v0.0.9
-// (see group 13): 4s without any pointer/key activity while playing
-// means the player left, however the embed reports visibility. Updated
-// on every input (document level, so taps on the shell's buttons count
-// too) and on every start / resume. 4s is the primary net now: the
-// v0.0.8 retest showed the 8s gate fires (30s test: 68 = 6 stars + 8s)
-// but 8s is too slow — the 5s test dies before it can fire.
-var NO_INPUT_MS = 4000;
+// (see group 13) and to 1.5s in v0.0.10 (see group 14): 1.5s without
+// any pointer/key activity while playing means the player left, however
+// the embed reports visibility. Updated on every input (document level,
+// so taps on the shell's buttons count too) and on every start / resume.
+// 1.5s is the primary net now: the v0.0.9 retest showed the 4s gate
+// fires (30s test: +2, no Game Over) but 4s is too slow — the 5s test
+// cannot prove an immediate freeze (+22 = ~4s of normal play). Grok
+// recommends 1.5s (Claude's strict range is 0.5-1s); 1.5s is the least
+// likely to false-pause normal play (a real player taps every 1-2s).
+var NO_INPUT_MS = 1500;
 var lastInputT = 0; // Date.now() of the last pointer/key activity
 // v0.0.9 Worker heartbeat, moved into the engine (see group 13): the
 // shell tick() check is gone — two rAF loops meant pauseGame only ever
@@ -602,11 +611,16 @@ function initWorker() {
   }
 }
 function startLoop() {
-  // Reset the clock so the next frame uses the first-frame dt (0) —
-  // this is what stops the ship jumping on resume (v0.0.9, Grok).
+  // v0.0.10: harden the (re)start. Cancel any pending callback first
+  // so a stale rAF can never fire after the clock reset (Grok B /
+  // Claude double-loop); then reset the clock and arm forceZeroDt so
+  // the first frame steps with dt = 0 no matter which path got here
+  // (lastT = 0 alone did not survive every resume path — the v0.0.9
+  // retest still jumped 90-110° on resume).
+  if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
   lastT = 0;
   slowFrames = 0;
-  if (rafId !== null) return; // already running
+  forceZeroDt = true;
   if (typeof requestAnimationFrame !== 'function') return;
   rafId = requestAnimationFrame(frame);
 }
@@ -616,9 +630,10 @@ function stopLoop() {
 function frame(t) {
   rafId = null; // this callback fired; clear before deciding whether to re-schedule
   // Hard gate 0 (v0.0.9): Worker heartbeat — no beat for 800ms while
-  // playing means the page is hidden. Secondary only: the 4s no-input
-  // gate below is the primary net, so a dead Worker can never leave
-  // the run unprotected (the v0.0.8 shell check was fail-open).
+  // playing means the page is hidden. Secondary only: the 1.5s
+  // no-input gate below is the primary net (v0.0.10), so a dead Worker
+  // can never leave the run unprotected (the v0.0.8 shell check was
+  // fail-open).
   if (workerOK && G.mode === 'playing' && performance.now() - workerLastBeat > 800) { pauseGame('worker-timeout'); return; }
   // Hard gate 1: the page is not visible — park the run paused, do not schedule.
   var pageHidden = document.hidden ||
@@ -629,6 +644,11 @@ function frame(t) {
     // startLoop): the ship cannot jump on resume (v0.0.9, Grok).
     var dt = lastT ? (t - lastT) / 1000 : 0;
     lastT = t;
+    // v0.0.10: force the first frame after a (re)start to dt = 0 even
+    // if lastT was not reset on this path (Grok C / Claude). Consumed
+    // here, before any gate or step, so a stale dt can never reach the
+    // run or trip a spurious large-dt pause.
+    if (forceZeroDt) { dt = 0; forceZeroDt = false; }
     // Hard gate 2: a single frame gap too big — park the run paused at once.
     if (dt > FRAME_GAP_S) { pauseGame('large-dt'); return; }
     // Hard gate 3: sustained slow frames (throttled rAF) — park the run paused.

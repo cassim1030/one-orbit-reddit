@@ -10,7 +10,7 @@ import type { Store } from './store.js';
 // splash.html) and in test-post titles. MUST match the version the Devvit
 // CLI assigns on the next upload (auto-bump: 0.0.5 -> 0.0.6); verify the
 // upload output before telling anyone the build is live.
-export const APP_VERSION = 'v0.0.9';
+export const APP_VERSION = 'v0.0.10';
 
 export interface DailyPostResult {
   date: string;
